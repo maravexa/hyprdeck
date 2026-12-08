@@ -518,16 +518,53 @@ impl PopupContent for CalendarPopup {
         let header_color = [fg[0], fg[1], fg[2], (fg[3] as f32 * 0.5) as u8];
 
         let mut config = self.config.clone();
+        let mut grid = bounds;
         if self.fill_width {
             // Equal columns span the card, with a small inset at either edge.
             config.cell_width = (bounds.width - 12.).max(0.) / config.columns as f32;
             let scale = (config.cell_width / 26.).clamp(0.5, 1.);
             config.cell_font_size *= scale;
             config.header_font_size *= scale;
+            if let Some(period) = config.title.take() {
+                let title_width = bounds.width.min(108.);
+                let y = bounds.y + 4.;
+                render_utils::draw_text(
+                    canvas,
+                    "Calendar",
+                    Rect::new(bounds.x + 6., y, title_width, config.title_height),
+                    &theme.fonts.family,
+                    14.,
+                    [106, 222, 250, 255],
+                );
+                let available = (bounds.width - title_width - 12.).max(0.);
+                let measured =
+                    (render_utils::measure_text_line(&period, bold_font, 14.) + 2.).ceil();
+                let period_width = measured.min(available);
+                let draw_period = if measured <= available {
+                    render_utils::draw_text
+                } else {
+                    render_utils::draw_text_ellipsis
+                };
+                draw_period(
+                    canvas,
+                    &period,
+                    Rect::new(
+                        (bounds.x + bounds.width) - 6. - period_width,
+                        y,
+                        period_width,
+                        config.title_height,
+                    ),
+                    bold_font,
+                    14.,
+                    fg,
+                );
+                grid.y += config.title_height;
+                grid.height -= config.title_height;
+            }
         }
         draw_table(
             canvas,
-            bounds,
+            grid,
             &config,
             &self.rows,
             theme.colors.foreground,

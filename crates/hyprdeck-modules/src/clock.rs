@@ -133,7 +133,10 @@ impl PanelModule for ClockModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        Some(Box::new(ClockPopup::new(self.foreground_override)))
+        Some(Box::new(ClockPopup::new(
+            self.foreground_override,
+            &self.config.format,
+        )))
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -169,13 +172,36 @@ impl PanelModule for ClockModule {
 pub struct ClockPopup {
     now: DateTime<Local>,
     dial_accent: Option<[u8; 4]>,
+    format: String,
 }
 
 impl ClockPopup {
-    fn new(dial_accent: Option<[u8; 4]>) -> Self {
+    fn new(dial_accent: Option<[u8; 4]>, format: &str) -> Self {
         Self {
             now: Local::now(),
             dial_accent,
+            format: if dial_accent.is_some() && format != "%H:%M" {
+                format.into()
+            } else {
+                "%H:%M:%S".into()
+            },
+        }
+    }
+
+    fn digits(&self) -> String {
+        use std::fmt::Write as _;
+        let mut digits = String::new();
+        if write!(&mut digits, "{}", self.now.format(&self.format)).is_err() {
+            digits = self.now.format("%H:%M:%S").to_string();
+        }
+        if self.dial_accent.is_some() {
+            digits
+                .split(':')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(" : ")
+        } else {
+            digits
         }
     }
 }
@@ -240,7 +266,7 @@ impl PopupContent for ClockPopup {
         Size::new(
             240.,
             if self.dial_accent.is_some() {
-                108.
+                144.
             } else {
                 80.
             },
@@ -253,26 +279,30 @@ impl PopupContent for ClockPopup {
             .bold_family
             .as_deref()
             .unwrap_or(&theme.fonts.family);
-        let digits = self.now.format("%H:%M:%S").to_string();
+        let digits = self.digits();
         let timezone = self.now.format("%Z (UTC%:z)").to_string();
         let accent = self.dial_accent.unwrap_or(theme.colors.foreground);
         let mut text = bounds;
         if let Some(color) = self.dial_accent {
-            // Align the faces in two columns, with the dial sized down first.
-            let radius = (bounds.width * 0.14).min(bounds.height * 0.45);
-            if radius >= 15. {
-                let center = Point::new(bounds.x + 10. + radius, bounds.y + bounds.height / 2.);
+            // Give the left readout slightly more space for seconds or AM/PM.
+            let right_width = bounds.width * 0.43;
+            let radius = ((right_width - 16.) / 2.).min(bounds.height / 2. - 5.);
+            if radius >= 12. {
+                let center = Point::new(
+                    bounds.x + bounds.width - right_width / 2.,
+                    bounds.y + bounds.height / 2.,
+                );
                 draw_dial(canvas, center, radius, color, self.now);
-                text.x += 20. + 2. * radius;
-                text.width -= 24. + 2. * radius;
+                text.width -= right_width;
             }
         }
         let text_mid = bounds.y + bounds.height / 2.;
-        let digit_size = fit_text(&digits, bold, 30., text.width - 6.);
+        let size = if self.dial_accent.is_some() { 38. } else { 30. };
+        let digit_size = fit_text(&digits, bold, size, text.width - 14.);
         render_utils::draw_text_centered(
             canvas,
             &digits,
-            Rect::new(text.x, text_mid - 35., text.width, 43.),
+            Rect::new(text.x, text_mid - 39., text.width, 50.),
             bold,
             digit_size,
             accent,
@@ -341,6 +371,17 @@ mod tests {
             verbose_text_padding: 4.0,
             module_styles: ResolvedModuleStyles::default(),
         }
+    }
+
+    #[test]
+    fn grouped_readout_spaces_colons_and_preserves_configured_12_hour_time() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 21, 30, 15).unwrap();
+        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%I:%M %p");
+        popup.now = now;
+        assert_eq!(popup.digits(), "09 : 30 PM");
+        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%H:%M");
+        popup.now = now;
+        assert_eq!(popup.digits(), "21 : 30 : 15");
     }
 
     #[test]

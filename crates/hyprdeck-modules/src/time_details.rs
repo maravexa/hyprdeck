@@ -11,7 +11,8 @@ use crate::render_utils as draw;
 
 pub const ID: &str = "time_details";
 const MODULE_IDS: [&str; 3] = ["clock", "calendar", "lunar"];
-const LABELS: [&str; 4] = ["Clock", "Calendar", "Luna", "Sol"];
+const CLOCK: usize = 0;
+const FIRST_SKY_CARD: usize = 2;
 const BG: [u8; 4] = [11, 21, 43, 235];
 const CARD: [u8; 4] = [29, 42, 66, 235];
 const TEXT: [u8; 4] = [229, 239, 255, 255];
@@ -133,17 +134,19 @@ impl TimeDetails {
         let mut sections: Vec<Section> = self
             .children
             .iter()
-            .map(|child| {
+            .enumerate()
+            .map(|(i, child)| {
+                let header = if i == CLOCK { CARD_TITLE } else { INSET };
                 let content = child.desired_size(theme);
                 let card = Rect::new(
                     MARGIN,
                     y,
                     (width - 2. * MARGIN).max(0.),
-                    CARD_TITLE + content.height + INSET,
+                    header + content.height + INSET,
                 );
                 let body = Rect::new(
                     card.x + INSET,
-                    card.y + CARD_TITLE,
+                    card.y + header,
                     (card.width - 2. * INSET).max(0.),
                     content.height,
                 );
@@ -219,19 +222,21 @@ impl PopupContent for TimeDetails {
                 continue;
             }
             draw::fill_rounded_rect(&mut list, card, CARD, 8.);
-            draw::draw_text(
-                &mut list,
-                LABELS[i],
-                Rect::new(
-                    card.x + 12.,
-                    card.y + 2.,
-                    (card.width - 24.).max(1.),
-                    CARD_TITLE - 4.,
-                ),
-                &theme.fonts.family,
-                14.,
-                CYAN,
-            );
+            if i == CLOCK {
+                draw::draw_text(
+                    &mut list,
+                    "Clock",
+                    Rect::new(
+                        card.x + 12.,
+                        card.y + 2.,
+                        (card.width - 24.).max(1.),
+                        CARD_TITLE - 4.,
+                    ),
+                    &theme.fonts.family,
+                    14.,
+                    CYAN,
+                );
+            }
             // Render nested popups in their own canvas: preserve clipping and
             // output density without retaining a duplicate module instance.
             if body.y + body.height > 0.
@@ -290,16 +295,18 @@ impl PopupContent for TimeDetails {
             {
                 let sections = self.sections.borrow();
                 let point = Point::new(x, y - HEADER);
-                let Some((i, section)) = sections
-                    .iter()
-                    .enumerate()
-                    .find(|(_, section)| section.body.contains(point))
-                else {
+                let Some((i, section)) = sections.iter().enumerate().find(|(i, section)| {
+                    if *i >= FIRST_SKY_CARD {
+                        section.card.contains(point)
+                    } else {
+                        section.body.contains(point)
+                    }
+                }) else {
                     return PopupEventResult::Ignored;
                 };
                 let body = section.body;
-                let x = point.x - body.x;
-                let y = point.y - body.y;
+                let x = (point.x - body.x).clamp(0., (body.width - 0.01).max(0.));
+                let y = (point.y - body.y).clamp(0., (body.height - 0.01).max(0.));
                 let translated = match *event {
                     InputEvent::MousePress { button, .. } => {
                         InputEvent::MousePress { x, y, button }

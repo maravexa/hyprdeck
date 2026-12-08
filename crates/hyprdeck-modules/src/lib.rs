@@ -435,7 +435,7 @@ mod popup_density_regression {
             popup.render(&mut pixels, &theme, Rect::new(0., 0., 412., 680.));
             // The weekday separator should cross both outer day columns, not
             // just the width of the smaller standalone calendar in the center.
-            let y = (300..330).find(|&y| {
+            let y = (310..345).find(|&y| {
                 let lit = |x| {
                     let mark = pixels.pixel(x * scale, y * scale).unwrap();
                     let above = pixels.pixel(x * scale, (y - 3) * scale).unwrap();

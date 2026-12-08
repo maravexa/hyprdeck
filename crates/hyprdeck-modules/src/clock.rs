@@ -434,7 +434,9 @@ mod tests {
             let mut clock = ClockPopup::new(Some([106, 222, 250, 255]), format);
             clock.now = now;
             let mut popup = PopupState::new();
-            popup.open("clock".into(), Box::new(clock));
+            // Clock is painted directly by the 1x sidebar, without the
+            // standalone popup’s presentation zoom.
+            popup.content = Some(Box::new(clock));
 
             for scale in [1_i32, 2] {
                 popup.set_buffer_scale(scale);

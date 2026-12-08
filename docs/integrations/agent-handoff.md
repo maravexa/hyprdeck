@@ -4,8 +4,8 @@ Status: session authority, the supervised local adapter pipe and the
 noninteractive cue renderer are implemented and tested in isolation. The panel
 event loop now routes the separate Stop surface directly to the broker and
 uses an explicitly empty input region for the decoration. The overlay remains
-dormant: a production approval entry point, app adapter and native physical
-click test are not yet present. No user input is captured or injected. The existing [FestQuest verification workflow][qa]
+dormant: a production button-to-adapter activation path, reviewed app
+adapter and native physical click test are not yet present. No user input is captured or injected. The existing [FestQuest verification workflow][qa]
 can already pair a real game response with the selected compositor window.
 
 ## What the user sees
@@ -29,6 +29,11 @@ existing workspace renderer and use agent initials if no trusted avatar exists.
 ## Authority and Stop
 
 Start from the user's requested troubleshooting and one exact live window.
+The read-only grant helper samples the active Hyprland window twice, checks
+the exact native application ID and reviewed packaged executable, and pins
+its process birth and compositor socket identity. Its 20-second proposal is
+consumed on approval and rejects a fresh observation of any different target.
+It is not a compositor focus lock or a live authorization entry point.
 Bind the grant to compositor instance, window, PID and process start time.
 Only a trusted, current compositor observation may authorize a dispatch.
 Moving the window updates the cue; reusing a window address or PID never

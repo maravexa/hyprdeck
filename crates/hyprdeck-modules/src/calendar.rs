@@ -15,7 +15,7 @@ use hyprdeck_core::{
 use crate::render_utils;
 
 mod model;
-use model::{DiscordianDate, FederalHoliday, Period, View, to_discordian};
+use model::{DiscordianDate, FederalHoliday, MAX_YEAR, MIN_YEAR, Period, View, to_discordian};
 
 // ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -287,6 +287,10 @@ const HEADER: f32 = 36.;
 const WEEKDAY_HEADER: f32 = 26.;
 const MENU_ROW: f32 = 28.;
 const MENU_HEIGHT: f32 = 2. * MENU_ROW + 4.;
+const YEAR_ROWS: i32 = 5;
+const YEAR_ROW: f32 = 24.;
+const YEAR_ENTRY: f32 = 30.;
+const YEAR_HEIGHT: f32 = YEAR_ENTRY + YEAR_ROWS as f32 * YEAR_ROW + 4.;
 const TIB_ROW: f32 = 28.;
 const DETAIL_GAP: f32 = 8.;
 const DETAIL_HEIGHT: f32 = 76.;
@@ -301,7 +305,7 @@ pub struct CalendarPopup {
     cells: Vec<Option<NaiveDate>>,
     federal: Vec<FederalHoliday>,
     expanded: bool,
-    menu_focus: Option<View>,
+    picker: Option<Picker>,
     hover: Option<CalendarAction>,
     spacious: bool,
     first_day: Weekday,
@@ -312,11 +316,60 @@ pub struct CalendarPopup {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CalendarAction {
     Heading,
+    PeriodHeading,
+    YearHeading,
     Previous,
     Next,
     Select(NaiveDate),
     Collapse,
     Choose(View),
+    ChoosePeriod(usize),
+    ChooseYear(i32),
+    YearEntry,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Picker {
+    Mode(View),
+    Period(usize),
+    Year(YearPicker),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct YearPicker {
+    first: i32,
+    focus: i32,
+    digits: String,
+    invalid: bool,
+}
+
+impl YearPicker {
+    fn new(year: i32) -> Self {
+        Self {
+            first: (year - YEAR_ROWS / 2).clamp(MIN_YEAR, MAX_YEAR - YEAR_ROWS + 1),
+            focus: year,
+            digits: String::new(),
+            invalid: false,
+        }
+    }
+
+    fn browse(&mut self, offset: i32) {
+        self.focus = self.focus.saturating_add(offset).clamp(MIN_YEAR, MAX_YEAR);
+        self.first = self.first.clamp(self.focus - YEAR_ROWS + 1, self.focus);
+        self.digits.clear();
+        self.invalid = false;
+    }
+
+    fn scroll(&mut self, offset: i32) {
+        let next = (self.first + offset).clamp(MIN_YEAR, MAX_YEAR - YEAR_ROWS + 1);
+        self.browse(offset);
+        self.first = next;
+    }
+
+    fn digit(&mut self, digit: u8) {
+        self.digits.push(char::from(b'0' + digit));
+        self.invalid = false;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -363,12 +416,25 @@ impl CalendarLayout {
     }
 
     fn menu_row(self, index: usize) -> Rect {
+        self.menu_cell(index, 1, 0., MENU_ROW)
+    }
+
+    fn menu_cell(self, index: usize, columns: usize, top: f32, height: f32) -> Rect {
+        let width = (self.menu.width - 4.).max(0.) / columns as f32;
         Rect::new(
-            self.menu.x + 2.,
-            self.menu.y + 2. + index as f32 * MENU_ROW,
-            self.menu.width - 4.,
-            MENU_ROW,
+            self.menu.x + 2. + (index % columns) as f32 * width,
+            self.menu.y + 2. + top + (index / columns) as f32 * height,
+            width,
+            height,
         )
+    }
+
+    fn year_entry(self) -> Rect {
+        self.menu_cell(0, 1, 0., YEAR_ENTRY)
+    }
+
+    fn year_row(self, index: usize) -> Rect {
+        self.menu_cell(index, 1, YEAR_ENTRY, YEAR_ROW)
     }
 
     fn collapse(self) -> Rect {
@@ -410,7 +476,7 @@ impl CalendarPopup {
             cells: period.grid(first_day),
             federal: period.holidays(),
             expanded,
-            menu_focus: None,
+            picker: None,
             hover: None,
             spacious,
             first_day,
@@ -444,13 +510,30 @@ impl CalendarPopup {
         let width = (right - left).max(0.);
         let arrow = 24.;
         let center = bounds.x + bounds.width / 2.;
-        // Leave space for Calendar + chevron and YOLD 0000 even in a narrow popup.
+        // Leave space for Calendar and YOLD 00000 even in a narrow popup.
         let half_period = ((bounds.width / 2.) - 103.).clamp(24., 68.);
         let period = Rect::new(center - half_period, bounds.y, 2. * half_period, HEADER);
         let previous = Rect::new(period.x - arrow, bounds.y, arrow, HEADER);
         let next = Rect::new(center + half_period, bounds.y, arrow, HEADER);
-        // Paint the menu over the calendar. Its visibility is not a layout input.
-        let menu = Rect::new(left, bounds.y + HEADER, 172.0_f32.min(width), MENU_HEIGHT);
+        // All pickers share the calendar canvas; none contribute to card height.
+        let (menu_x, menu_width, menu_height) = match self.picker {
+            Some(Picker::Period(_)) => {
+                let columns = self.period_picker_columns();
+                let w = if columns == 3 {
+                    312.0_f32.min(width)
+                } else {
+                    172.0_f32.min(width)
+                };
+                let rows = self.view.periods().len().div_ceil(columns);
+                (center - w / 2., w, rows as f32 * MENU_ROW + 4.)
+            }
+            Some(Picker::Year(_)) => {
+                let w = 180.0_f32.min(width);
+                (right - w, w, YEAR_HEIGHT)
+            }
+            _ => (left, 172.0_f32.min(width), MENU_HEIGHT),
+        };
+        let menu = Rect::new(menu_x, bounds.y + HEADER, menu_width, menu_height);
         let rows = self.cells.len() / self.period.cols();
         let cell_height = self.cell_height();
         let grid_height = WEEKDAY_HEADER + rows as f32 * cell_height;
@@ -568,6 +651,10 @@ impl CalendarPopup {
         lines
     }
 
+    fn period_picker_columns(&self) -> usize {
+        if self.view == View::Gregorian { 3 } else { 1 }
+    }
+
     fn hit(&self, point: Point, layout: CalendarLayout) -> Option<CalendarAction> {
         if !self.spacious {
             return None;
@@ -575,12 +662,36 @@ impl CalendarPopup {
         if layout.heading.contains(point) {
             return Some(CalendarAction::Heading);
         }
-        if self.menu_focus.is_some() {
-            return [View::Gregorian, View::Discordian]
-                .into_iter()
-                .enumerate()
-                .find(|(i, _)| layout.menu_row(*i).contains(point))
-                .map(|(_, view)| CalendarAction::Choose(view));
+        if layout.period.contains(point) {
+            return Some(CalendarAction::PeriodHeading);
+        }
+        if layout.year.contains(point) {
+            return Some(CalendarAction::YearHeading);
+        }
+        if let Some(picker) = &self.picker {
+            return match picker {
+                Picker::Mode(_) => [View::Gregorian, View::Discordian]
+                    .into_iter()
+                    .enumerate()
+                    .find(|(i, _)| layout.menu_row(*i).contains(point))
+                    .map(|(_, view)| CalendarAction::Choose(view)),
+                Picker::Period(_) => (0..self.view.periods().len())
+                    .find(|index| {
+                        layout
+                            .menu_cell(*index, self.period_picker_columns(), 0., MENU_ROW)
+                            .contains(point)
+                    })
+                    .map(CalendarAction::ChoosePeriod),
+                Picker::Year(year) => {
+                    if layout.year_entry().contains(point) {
+                        Some(CalendarAction::YearEntry)
+                    } else {
+                        (0..YEAR_ROWS)
+                            .find(|i| layout.year_row(*i as usize).contains(point))
+                            .map(|i| CalendarAction::ChooseYear(year.first + i))
+                    }
+                }
+            };
         }
         if layout.previous.contains(point) {
             return Some(CalendarAction::Previous);
@@ -617,13 +728,21 @@ impl CalendarPopup {
     fn activate(&mut self, action: CalendarAction) {
         self.hover = None;
         match action {
-            CalendarAction::Heading if !self.expanded => self.expanded = true,
+            CalendarAction::Heading if !self.expanded => {
+                self.picker = None;
+                self.expanded = true;
+            }
             CalendarAction::Heading => {
-                self.menu_focus = if self.menu_focus.is_some() {
-                    None
-                } else {
-                    Some(self.view)
-                };
+                self.picker = (!matches!(self.picker, Some(Picker::Mode(_))))
+                    .then_some(Picker::Mode(self.view));
+            }
+            CalendarAction::PeriodHeading => {
+                self.picker = (!matches!(self.picker, Some(Picker::Period(_))))
+                    .then_some(Picker::Period(self.period.index()));
+            }
+            CalendarAction::YearHeading => {
+                self.picker = (!matches!(self.picker, Some(Picker::Year(_))))
+                    .then(|| Picker::Year(YearPicker::new(self.period.year())));
             }
             CalendarAction::Previous | CalendarAction::Next => {
                 if let Some(date) = self
@@ -633,48 +752,144 @@ impl CalendarPopup {
                     self.select(date);
                 }
             }
-            CalendarAction::Select(date) => {
-                self.expanded = true;
-                self.select(date);
-            }
+            CalendarAction::Select(date) => self.select(date),
             CalendarAction::Collapse => {
                 self.expanded = false;
-                self.menu_focus = None;
+                self.picker = None;
             }
             CalendarAction::Choose(view) => {
                 self.view = view;
-                self.menu_focus = None;
+                self.picker = None;
                 self.select(self.selected);
             }
+            CalendarAction::ChoosePeriod(index) => {
+                if let Some(date) = self.view.choose_period(self.selected, index) {
+                    self.picker = None;
+                    self.select(date);
+                }
+            }
+            CalendarAction::ChooseYear(year) => {
+                if let Some(date) = self.view.choose_year(self.selected, year) {
+                    self.picker = None;
+                    self.select(date);
+                }
+            }
+            CalendarAction::YearEntry => {}
         }
     }
 
-    fn keyboard(&mut self, key: u32) -> PopupEventResult {
+    fn keyboard(&mut self, key: u32, modifiers: u32) -> PopupEventResult {
         const ESCAPE: u32 = 0xff1b;
         const RETURN: u32 = 0xff0d;
+        const KP_ENTER: u32 = 0xff8d;
         const SPACE: u32 = 0x20;
         const HOME: u32 = 0xff50;
+        const END: u32 = 0xff57;
         const LEFT: u32 = 0xff51;
         const UP: u32 = 0xff52;
         const RIGHT: u32 = 0xff53;
         const DOWN: u32 = 0xff54;
         const PAGE_UP: u32 = 0xff55;
         const PAGE_DOWN: u32 = 0xff56;
-        if let Some(focus) = self.menu_focus {
-            match key {
-                ESCAPE => self.menu_focus = None,
-                UP | DOWN | LEFT | RIGHT => self.menu_focus = Some(focus.other()),
-                RETURN | SPACE => self.activate(CalendarAction::Choose(focus)),
+        const BACKSPACE: u32 = 0xff08;
+        const DELETE: u32 = 0xffff;
+
+        use hyprdeck_core::module::keymod;
+        let enter = matches!(key, RETURN | KP_ENTER | SPACE);
+        let ctrl_a = modifiers == keymod::CTRL && matches!(key, 0x41 | 0x61);
+        if modifiers != 0 && !ctrl_a {
+            return PopupEventResult::Ignored;
+        }
+        let period_columns = self.period_picker_columns() as i32;
+        let period_count = self.view.periods().len() as i32;
+        if self.picker.is_some() && key == ESCAPE {
+            self.picker = None;
+            self.hover = None;
+            return PopupEventResult::Handled;
+        }
+        let action = match self.picker.as_mut() {
+            Some(Picker::Mode(focus)) => match key {
+                UP | DOWN | LEFT | RIGHT => {
+                    *focus = focus.other();
+                    None
+                }
+                _ if enter => Some(CalendarAction::Choose(*focus)),
                 _ => return PopupEventResult::Ignored,
+            },
+            Some(Picker::Period(focus)) => {
+                if enter {
+                    Some(CalendarAction::ChoosePeriod(*focus))
+                } else {
+                    let offset = match key {
+                        LEFT => -1,
+                        RIGHT => 1,
+                        UP => -period_columns,
+                        DOWN => period_columns,
+                        _ => return PopupEventResult::Ignored,
+                    };
+                    *focus = (*focus as i32 + offset).rem_euclid(period_count) as usize;
+                    None
+                }
             }
-        } else {
-            let action = match key {
-                RETURN | SPACE => CalendarAction::Heading,
+            Some(Picker::Year(year)) => match key {
+                0x30..=0x39 => {
+                    year.digit((key - 0x30) as u8);
+                    None
+                }
+                0xffb0..=0xffb9 => {
+                    year.digit((key - 0xffb0) as u8);
+                    None
+                }
+                BACKSPACE => {
+                    year.digits.pop();
+                    year.invalid = false;
+                    None
+                }
+                DELETE => {
+                    year.digits.clear();
+                    year.invalid = false;
+                    None
+                }
+                _ if ctrl_a => {
+                    year.digits.clear();
+                    year.invalid = false;
+                    None
+                }
+                UP | DOWN | PAGE_UP | PAGE_DOWN | HOME | END => {
+                    let offset = match key {
+                        UP => -1,
+                        DOWN => 1,
+                        PAGE_UP => -YEAR_ROWS,
+                        PAGE_DOWN => YEAR_ROWS,
+                        HOME => MIN_YEAR - year.focus,
+                        END => MAX_YEAR - year.focus,
+                        _ => unreachable!(),
+                    };
+                    year.browse(offset);
+                    None
+                }
+                _ if enter => {
+                    if year.digits.is_empty() {
+                        Some(CalendarAction::ChooseYear(year.focus))
+                    } else if let Some(exact) = self.view.parse_year(&year.digits) {
+                        Some(CalendarAction::ChooseYear(exact))
+                    } else {
+                        year.invalid = true;
+                        None
+                    }
+                }
+                _ => return PopupEventResult::Ignored,
+            },
+            None if modifiers != 0 => return PopupEventResult::Ignored,
+            None => Some(match key {
+                _ if enter => CalendarAction::Heading,
+                0x6d => CalendarAction::PeriodHeading, // m
+                0x79 => CalendarAction::YearHeading,   // y
                 ESCAPE if self.expanded => CalendarAction::Collapse,
                 PAGE_UP => CalendarAction::Previous,
                 PAGE_DOWN => CalendarAction::Next,
                 HOME => CalendarAction::Select(self.today),
-                LEFT | RIGHT | UP | DOWN if self.expanded => {
+                LEFT | RIGHT | UP | DOWN if self.expanded || matches!(key, LEFT | RIGHT) => {
                     let step = match key {
                         LEFT => -1,
                         RIGHT => 1,
@@ -687,8 +902,12 @@ impl CalendarPopup {
                     CalendarAction::Select(date)
                 }
                 _ => return PopupEventResult::Ignored,
-            };
+            }),
+        };
+        if let Some(action) = action {
             self.activate(action);
+        } else {
+            self.hover = None;
         }
         PopupEventResult::Handled
     }
@@ -723,18 +942,32 @@ impl CalendarPopup {
                 );
             }
         }
+        let period_color = if self.hover == Some(CalendarAction::PeriodHeading)
+            || matches!(self.picker, Some(Picker::Period(_)))
+        {
+            CYAN
+        } else {
+            fg
+        };
         render_utils::draw_text_centered_bold(
             canvas,
             self.period.title(),
             l.period,
             font,
             size,
-            fg,
+            period_color,
         );
         let year = self.period.year_label();
         let year_width = render_utils::measure_text_line(&year, font, 12.)
             .ceil()
             .min(l.year.width);
+        let year_color = if self.hover == Some(CalendarAction::YearHeading)
+            || matches!(self.picker, Some(Picker::Year(_)))
+        {
+            CYAN
+        } else {
+            fg
+        };
         render_utils::draw_text(
             canvas,
             &year,
@@ -746,7 +979,7 @@ impl CalendarPopup {
             ),
             font,
             12.,
-            fg,
+            year_color,
         );
     }
 
@@ -842,7 +1075,7 @@ impl CalendarPopup {
         label: &str,
     ) {
         let today = date == self.today;
-        let selected = date == self.selected && self.expanded;
+        let selected = date == self.selected && (self.expanded || !today);
         let holy = DiscordianDate::from_gregorian(date).holiday().is_some();
         let federal = self.federal_on(date).is_some();
         let inset = cell.inset(2., 3., 2., 3.);
@@ -907,36 +1140,146 @@ impl CalendarPopup {
     }
 
     fn paint_menu(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
-        let Some(focus) = self.menu_focus else {
+        let Some(picker) = &self.picker else {
             return;
         };
-        let fg = theme.colors.foreground;
-        let font = &theme.fonts.family;
         render_utils::fill_rounded_rect(canvas, l.menu, MENU_BG, 5.);
         render_utils::stroke_rounded_rect(canvas, l.menu.inset(0.5, 0.5, 0.5, 0.5), GRID, 5., 1.);
-        for (index, view) in [View::Gregorian, View::Discordian].into_iter().enumerate() {
-            let row = l.menu_row(index);
-            if self.hover == Some(CalendarAction::Choose(view)) || focus == view {
-                render_utils::fill_rounded_rect(canvas, row, EMPHASIS, 4.);
+        match picker {
+            Picker::Mode(focus) => {
+                for (i, view) in [View::Gregorian, View::Discordian].into_iter().enumerate() {
+                    self.paint_choice(
+                        canvas,
+                        theme,
+                        l.menu_row(i),
+                        view.name(),
+                        (
+                            CalendarAction::Choose(view),
+                            view == self.view,
+                            view == *focus,
+                        ),
+                    );
+                }
             }
-            let label = Rect::new(row.x + 10., row.y, (row.width - 30.).max(0.), row.height);
-            let active = self.view == view;
-            render_utils::draw_text(
-                canvas,
-                view.name(),
-                label,
-                font,
-                13.,
-                if active { CYAN } else { fg },
-            );
-            if active {
-                render_utils::fill_circle(
+            Picker::Period(focus) => {
+                for (i, title) in self.view.periods().iter().enumerate() {
+                    let rect = l.menu_cell(i, self.period_picker_columns(), 0., MENU_ROW);
+                    self.paint_choice(
+                        canvas,
+                        theme,
+                        rect,
+                        title,
+                        (
+                            CalendarAction::ChoosePeriod(i),
+                            i == self.period.index(),
+                            i == *focus,
+                        ),
+                    );
+                }
+            }
+            Picker::Year(year) => {
+                let entered = year.digits.as_str();
+                let hint = match self.view {
+                    View::Gregorian => "Type year",
+                    View::Discordian => "Type YOLD year",
+                };
+                let error = if year.invalid {
+                    Some(format!(
+                        "{}  ·  {}–{}",
+                        entered,
+                        self.view.displayed_year(MIN_YEAR),
+                        self.view.displayed_year(MAX_YEAR),
+                    ))
+                } else {
+                    None
+                };
+                let label =
+                    error
+                        .as_deref()
+                        .unwrap_or(if entered.is_empty() { hint } else { entered });
+                let input = l.year_entry().inset(3., 5., 3., 5.);
+                render_utils::stroke_rounded_rect(
                     canvas,
-                    Point::new(row.x + row.width - 14., row.center().y),
-                    2.,
-                    CYAN,
+                    input,
+                    if year.invalid {
+                        theme.colors.urgent
+                    } else {
+                        CYAN
+                    },
+                    4.,
+                    1.,
+                );
+                render_utils::draw_text_ellipsis(
+                    canvas,
+                    label,
+                    input.inset(0., 5., 0., 7.),
+                    &theme.fonts.family,
+                    12.,
+                    if entered.is_empty() {
+                        render_utils::dim_color(theme.colors.foreground, 0.75)
+                    } else {
+                        theme.colors.foreground
+                    },
+                );
+                for row in 0..YEAR_ROWS {
+                    let value = year.first + row;
+                    self.paint_choice(
+                        canvas,
+                        theme,
+                        l.year_row(row as usize),
+                        &self.view.displayed_year(value).to_string(),
+                        (
+                            CalendarAction::ChooseYear(value),
+                            value == self.period.year(),
+                            value == year.focus && entered.is_empty(),
+                        ),
+                    );
+                }
+                let list_y = l.year_row(0).y;
+                let list_height = YEAR_ROW * YEAR_ROWS as f32;
+                let thumb = 11.;
+                let ratio =
+                    (year.first - MIN_YEAR) as f32 / (MAX_YEAR - MIN_YEAR - YEAR_ROWS + 1) as f32;
+                render_utils::fill_rounded_rect(
+                    canvas,
+                    Rect::new(
+                        l.menu.x + l.menu.width - 5.,
+                        list_y + ratio * (list_height - thumb),
+                        2.,
+                        thumb,
+                    ),
+                    GRID,
+                    1.,
                 );
             }
+        }
+    }
+
+    fn paint_choice(
+        &self,
+        canvas: &mut Pixmap,
+        theme: &ThemeContext,
+        rect: Rect,
+        text: &str,
+        (action, selected, focused): (CalendarAction, bool, bool),
+    ) {
+        if self.hover == Some(action) || focused {
+            render_utils::fill_rounded_rect(canvas, rect.inset(1., 1., 1., 1.), EMPHASIS, 4.);
+        }
+        let label = rect.inset(0., 18., 0., 10.);
+        let color = if selected {
+            CYAN
+        } else {
+            theme.colors.foreground
+        };
+        render_utils::draw_text_ellipsis(canvas, text, label, &theme.fonts.family, 13., color);
+        if selected {
+            render_utils::fill_circle(
+                canvas,
+                Point::new(rect.x + rect.width - 10., rect.center().y),
+                2.,
+                CYAN,
+            );
         }
     }
 
@@ -997,7 +1340,7 @@ impl PopupContent for CalendarPopup {
             } => {
                 if let Some(action) = self.hit(Point::new(x, y), self.layout(bounds)) {
                     self.activate(action);
-                } else if self.menu_focus.take().is_some() {
+                } else if self.picker.take().is_some() {
                     self.hover = None;
                 } else {
                     return PopupEventResult::Ignored;
@@ -1012,7 +1355,15 @@ impl PopupContent for CalendarPopup {
                 self.hover = next;
                 PopupEventResult::Handled
             }
-            InputEvent::KeyPress { key, modifiers: 0 } => self.keyboard(key),
+            InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
+                let Some(Picker::Year(year)) = self.picker.as_mut() else {
+                    return PopupEventResult::Ignored;
+                };
+                year.scroll(dy.signum() as i32);
+                self.hover = None;
+                PopupEventResult::Handled
+            }
+            InputEvent::KeyPress { key, modifiers } => self.keyboard(key, modifiers),
             _ => PopupEventResult::Ignored,
         }
     }
@@ -1107,7 +1458,7 @@ mod tests {
             activate_at(&mut popup, july3.center()),
             PopupEventResult::Handled
         ));
-        assert!(popup.expanded);
+        assert!(!popup.expanded);
         assert_eq!(
             popup.details(),
             [
@@ -1117,12 +1468,17 @@ mod tests {
             ]
         );
         let heading = initial.heading.center();
+        assert!(matches!(
+            activate_at(&mut popup, heading),
+            PopupEventResult::Handled
+        ));
+        assert!(popup.expanded);
         let before_menu = popup.layout(bounds());
         assert!(matches!(
             activate_at(&mut popup, heading),
             PopupEventResult::Handled
         ));
-        assert_eq!(popup.menu_focus, Some(View::Gregorian));
+        assert_eq!(popup.picker, Some(Picker::Mode(View::Gregorian)));
         let menu = popup.layout(bounds());
         assert_eq!(menu.grid.y, before_menu.grid.y);
         assert_eq!(menu.grid.height, before_menu.grid.height);
@@ -1136,7 +1492,7 @@ mod tests {
         assert_eq!(popup.view, View::Discordian);
         assert_eq!(popup.selected, date(2026, 7, 3));
         assert_eq!(popup.period.cols(), 5);
-        assert!(popup.menu_focus.is_none());
+        assert!(popup.picker.is_none());
         assert_eq!(popup.weekday_labels, WeekdayLabels::Single);
         let collapse = popup.layout(bounds()).collapse().center();
         assert!(matches!(
@@ -1149,7 +1505,7 @@ mod tests {
             PopupEventResult::Handled
         ));
         assert!(popup.expanded);
-        assert!(popup.menu_focus.is_none());
+        assert!(popup.picker.is_none());
         assert!(matches!(cfg.system, CalendarSystem::Gregorian));
     }
 
@@ -1166,18 +1522,168 @@ mod tests {
             activate_at(&mut popup, heading),
             PopupEventResult::Handled
         ));
-        assert!(popup.menu_focus.is_some());
+        assert!(popup.picker.is_some());
         assert!(matches!(
             activate_at(&mut popup, day),
             PopupEventResult::Handled
         ));
-        assert!(popup.menu_focus.is_none());
+        assert!(popup.picker.is_none());
         assert_eq!(popup.selected, today);
         assert!(matches!(
             activate_at(&mut popup, day),
             PopupEventResult::Handled
         ));
         assert_eq!(popup.selected, target);
+    }
+
+    fn key(popup: &mut CalendarPopup, key: u32) -> PopupEventResult {
+        popup.handle_event(&InputEvent::KeyPress { key, modifiers: 0 }, bounds())
+    }
+
+    fn wheel(popup: &mut CalendarPopup, dy: f32) -> PopupEventResult {
+        popup.handle_event(&InputEvent::Scroll { dx: 0., dy }, bounds())
+    }
+
+    fn card_geometry(l: CalendarLayout) -> [f32; 6] {
+        [
+            l.grid.y,
+            l.grid.height,
+            l.tib.y,
+            l.tib.height,
+            l.details.y,
+            l.details.height,
+        ]
+    }
+
+    #[test]
+    fn both_period_pickers_overlay_compact_and_expanded_calendars() {
+        for system in [CalendarSystem::Gregorian, CalendarSystem::Discordian] {
+            for expanded in [false, true] {
+                let cfg = CalendarConfig {
+                    system: system.clone(),
+                    ..CalendarConfig::default()
+                };
+                let mut popup = CalendarPopup::for_date(&cfg, true, expanded, date(2024, 2, 29));
+                for width in [266., 320., 376., 448.] {
+                    let b = Rect::new(7., 14., width, 900.);
+                    let initial = popup.layout(b);
+                    for action in [CalendarAction::PeriodHeading, CalendarAction::YearHeading] {
+                        popup.activate(action);
+                        let shown = popup.layout(b);
+                        assert_eq!(card_geometry(shown), card_geometry(initial));
+                        assert!(
+                            shown.menu.x >= b.x && shown.menu.x + shown.menu.width <= b.x + width
+                        );
+                        assert!(shown.menu.y + shown.menu.height <= shown.details.y);
+                        assert!(matches!(key(&mut popup, 0xff1b), PopupEventResult::Handled));
+                    }
+                }
+                let heading = popup.layout(bounds()).period.center();
+                assert!(matches!(
+                    activate_at(&mut popup, heading),
+                    PopupEventResult::Handled
+                ));
+                let columns = popup.period_picker_columns();
+                let choices: Vec<_> = (0..popup.view.periods().len())
+                    .map(|i| {
+                        let rect = popup.layout(bounds()).menu_cell(i, columns, 0., MENU_ROW);
+                        popup.hit(rect.center(), popup.layout(bounds()))
+                    })
+                    .collect();
+                assert_eq!(
+                    choices,
+                    (0..popup.view.periods().len())
+                        .map(|i| Some(CalendarAction::ChoosePeriod(i)))
+                        .collect::<Vec<_>>(),
+                );
+                assert!(matches!(wheel(&mut popup, 1.), PopupEventResult::Ignored));
+                let row = popup
+                    .layout(bounds())
+                    .menu_cell(1, columns, 0., MENU_ROW)
+                    .center();
+                assert!(matches!(
+                    activate_at(&mut popup, row),
+                    PopupEventResult::Handled
+                ));
+                assert!(popup.picker.is_none());
+                assert_eq!(popup.expanded, expanded);
+                assert_eq!(popup.period.index(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn year_picker_scroll_type_backspace_and_exact_commit_are_bounded() {
+        for system in [CalendarSystem::Gregorian, CalendarSystem::Discordian] {
+            let cfg = CalendarConfig {
+                system,
+                ..CalendarConfig::default()
+            };
+            let mut popup = CalendarPopup::for_date(&cfg, true, false, date(2024, 2, 29));
+            let date_heading = popup.layout(bounds()).year.center();
+            assert!(matches!(wheel(&mut popup, 1.), PopupEventResult::Ignored));
+            assert!(matches!(
+                activate_at(&mut popup, date_heading),
+                PopupEventResult::Handled
+            ));
+            assert!(matches!(wheel(&mut popup, 1.), PopupEventResult::Handled));
+            assert!(matches!(
+                popup.picker,
+                Some(Picker::Year(YearPicker {
+                    first: 2023,
+                    focus: 2025,
+                    ..
+                }))
+            ));
+            assert!(matches!(key(&mut popup, 0xff50), PopupEventResult::Handled));
+            assert!(matches!(wheel(&mut popup, -1.), PopupEventResult::Handled));
+            assert!(matches!(
+                popup.picker,
+                Some(Picker::Year(YearPicker {
+                    first: MIN_YEAR,
+                    focus: MIN_YEAR,
+                    ..
+                }))
+            ));
+            assert!(matches!(key(&mut popup, 0xff57), PopupEventResult::Handled));
+            assert!(matches!(wheel(&mut popup, 1.), PopupEventResult::Handled));
+            assert!(matches!(&popup.picker, Some(Picker::Year(year))
+                    if year.first == MAX_YEAR - YEAR_ROWS + 1 && year.focus == MAX_YEAR));
+            let value = if popup.view == View::Gregorian {
+                "20255"
+            } else {
+                "31911"
+            };
+            for digit in value.bytes() {
+                assert!(matches!(
+                    key(&mut popup, digit.into()),
+                    PopupEventResult::Handled
+                ));
+            }
+            assert!(matches!(key(&mut popup, 0xff0d), PopupEventResult::Handled));
+            assert!(matches!(
+                popup.picker,
+                Some(Picker::Year(YearPicker { invalid: true, .. }))
+            ));
+            assert_eq!(popup.selected, date(2024, 2, 29));
+            assert!(matches!(key(&mut popup, 0xff08), PopupEventResult::Handled));
+            assert!(matches!(key(&mut popup, 0xff8d), PopupEventResult::Handled));
+            assert_eq!(popup.selected, date(2025, 2, 28));
+            assert!(popup.picker.is_none());
+            assert!(!popup.expanded);
+            assert!(matches!(wheel(&mut popup, 1.), PopupEventResult::Ignored));
+            assert!(matches!(
+                activate_at(&mut popup, date_heading),
+                PopupEventResult::Handled
+            ));
+            let y = popup.layout(bounds()).year_row(3).center();
+            assert!(matches!(
+                activate_at(&mut popup, y),
+                PopupEventResult::Handled
+            ));
+            assert_eq!(popup.selected, date(2026, 2, 28));
+            assert!(!popup.expanded);
+        }
     }
 
     #[test]
@@ -1195,21 +1701,39 @@ mod tests {
         assert_eq!(popup.selected, date(2024, 2, 29));
         assert!(popup.details()[0].1.starts_with("St. Tib's Day"));
         assert!(popup.details()[1].1.contains("between Chaos 59 and 60"));
-        assert!(matches!(popup.keyboard(0xff53), PopupEventResult::Handled));
+        assert!(matches!(
+            popup.keyboard(0xff53, 0),
+            PopupEventResult::Handled
+        ));
         assert_eq!(popup.selected, date(2024, 3, 1));
         assert!(popup.set_today(date(2024, 2, 29)));
         assert_eq!(popup.selected, date(2024, 3, 1));
-        assert!(matches!(popup.keyboard(0xff50), PopupEventResult::Handled));
+        assert!(matches!(
+            popup.keyboard(0xff50, 0),
+            PopupEventResult::Handled
+        ));
         assert_eq!(popup.selected, popup.today);
         assert!(popup.set_today(date(2024, 3, 1)));
         assert_eq!(popup.selected, popup.today);
-        assert!(matches!(popup.keyboard(0xff0d), PopupEventResult::Handled));
-        assert_eq!(popup.menu_focus, Some(View::Discordian));
-        assert!(matches!(popup.keyboard(0xff52), PopupEventResult::Handled));
-        assert_eq!(popup.menu_focus, Some(View::Gregorian));
-        assert!(matches!(popup.keyboard(0xff0d), PopupEventResult::Handled));
+        assert!(matches!(
+            popup.keyboard(0xff0d, 0),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.picker, Some(Picker::Mode(View::Discordian)));
+        assert!(matches!(
+            popup.keyboard(0xff52, 0),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.picker, Some(Picker::Mode(View::Gregorian)));
+        assert!(matches!(
+            popup.keyboard(0xff0d, 0),
+            PopupEventResult::Handled
+        ));
         assert_eq!(popup.view, View::Gregorian);
-        assert!(matches!(popup.keyboard(0xff56), PopupEventResult::Handled));
+        assert!(matches!(
+            popup.keyboard(0xff56, 0),
+            PopupEventResult::Handled
+        ));
         assert_eq!(popup.selected, date(2024, 4, 1));
     }
 
@@ -1240,7 +1764,7 @@ mod tests {
             PopupEventResult::Handled
         ));
         assert_eq!(popup.details()[1].1, "Thanksgiving Day");
-        assert!(popup.expanded);
+        assert!(!popup.expanded);
     }
 
     #[test]

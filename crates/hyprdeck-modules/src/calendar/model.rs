@@ -1,6 +1,23 @@
 //! Calendar arithmetic and observances shared by the popup renderer and input.
 use chrono::{Datelike as _, Days, Months, NaiveDate, Weekday};
 
+pub(super) const MIN_YEAR: i32 = 1;
+pub(super) const MAX_YEAR: i32 = 9999;
+const YOLD_OFFSET: i32 = 1166;
+pub(super) const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 pub(super) const SEASONS: [&str; 5] = [
     "Chaos",
     "Discord",
@@ -76,7 +93,7 @@ impl DiscordianDate {
 }
 
 pub(super) fn to_discordian(date: NaiveDate) -> String {
-    let yold = date.year() + 1166;
+    let yold = date.year() + YOLD_OFFSET;
     let value = DiscordianDate::from_gregorian(date);
     let Some(column) = value.weekday_column() else {
         return format!("St. Tib's Day, YOLD {yold}");
@@ -119,6 +136,66 @@ impl View {
         }
     }
 
+    pub(super) fn periods(self) -> &'static [&'static str] {
+        match self {
+            Self::Gregorian => &MONTHS,
+            Self::Discordian => &SEASONS,
+        }
+    }
+
+    pub(super) fn displayed_year(self, year: i32) -> i32 {
+        match self {
+            Self::Gregorian => year,
+            Self::Discordian => year + YOLD_OFFSET,
+        }
+    }
+
+    pub(super) fn parse_year(self, digits: &str) -> Option<i32> {
+        let input: i32 = digits.parse().ok()?;
+        let year = match self {
+            Self::Gregorian => input,
+            Self::Discordian => input.checked_sub(YOLD_OFFSET)?,
+        };
+        (MIN_YEAR..=MAX_YEAR).contains(&year).then_some(year)
+    }
+
+    pub(super) fn choose_period(self, date: NaiveDate, index: usize) -> Option<NaiveDate> {
+        self.in_period(date, date.year(), index)
+    }
+
+    pub(super) fn choose_year(self, date: NaiveDate, year: i32) -> Option<NaiveDate> {
+        self.in_period(date, year, self.period(date).index())
+    }
+
+    fn in_period(self, date: NaiveDate, year: i32, index: usize) -> Option<NaiveDate> {
+        if !(MIN_YEAR..=MAX_YEAR).contains(&year) || index >= self.periods().len() {
+            return None;
+        }
+        match self {
+            Self::Gregorian => {
+                let month = index as u32 + 1;
+                // February 29 and the 31st clamp to the target month's last day.
+                (1..=date.day())
+                    .rev()
+                    .find_map(|day| NaiveDate::from_ymd_opt(year, month, day))
+            }
+            Self::Discordian => {
+                let value = DiscordianDate::from_gregorian(date);
+                if value == DiscordianDate::StTib
+                    && index == 0
+                    && let Some(st_tib) = value.gregorian(year)
+                {
+                    return Some(st_tib);
+                }
+                DiscordianDate::Regular {
+                    season: index,
+                    day: value.position().1,
+                }
+                .gregorian(year)
+            }
+        }
+    }
+
     pub(super) fn jump(self, date: NaiveDate, forward: bool) -> Option<NaiveDate> {
         match self {
             Self::Gregorian if forward => date.checked_add_months(Months::new(1)),
@@ -133,6 +210,7 @@ impl View {
                 .gregorian(next.div_euclid(5))
             }
         }
+        .filter(|date| (MIN_YEAR..=MAX_YEAR).contains(&date.year()))
     }
 
     pub(super) fn move_days(self, date: NaiveDate, offset: i32) -> Option<NaiveDate> {
@@ -151,6 +229,7 @@ impl View {
         } else {
             date.checked_add_signed(chrono::TimeDelta::days(offset.into()))
         }
+        .filter(|date| (MIN_YEAR..=MAX_YEAR).contains(&date.year()))
     }
 }
 
@@ -161,7 +240,7 @@ pub(super) enum Period {
 }
 
 impl Period {
-    fn year(self) -> i32 {
+    pub(super) fn year(self) -> i32 {
         match self {
             Self::Month(year, _) | Self::Season(year, _) => year,
         }
@@ -170,27 +249,21 @@ impl Period {
     pub(super) fn year_label(self) -> String {
         match self {
             Self::Month(year, _) => year.to_string(),
-            Self::Season(year, _) => format!("YOLD {}", year + 1166),
+            Self::Season(year, _) => format!("YOLD {}", year + YOLD_OFFSET),
+        }
+    }
+
+    pub(super) fn index(self) -> usize {
+        match self {
+            Self::Month(_, month) => (month - 1) as usize,
+            Self::Season(_, season) => season,
         }
     }
 
     pub(super) fn title(self) -> &'static str {
         match self {
-            Self::Month(_, month) => [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ][month as usize - 1],
-            Self::Season(_, season) => SEASONS[season],
+            Self::Month(..) => MONTHS[self.index()],
+            Self::Season(..) => SEASONS[self.index()],
         }
     }
 
@@ -459,6 +532,43 @@ mod tests {
             }
         }
         assert_eq!(DiscordianDate::StTib.holiday(), Some("St. Tib's Day"));
+    }
+
+    #[test]
+    fn period_and_year_pickers_clamp_leap_dates_and_validate_displayed_year() {
+        assert_eq!(View::Gregorian.parse_year("1"), Some(1));
+        assert_eq!(View::Gregorian.parse_year("9999"), Some(9999));
+        assert_eq!(View::Gregorian.parse_year("0"), None);
+        assert_eq!(View::Gregorian.parse_year("10000"), None);
+        assert_eq!(View::Discordian.parse_year("1166"), None);
+        assert_eq!(View::Discordian.parse_year("1167"), Some(1));
+        assert_eq!(View::Discordian.parse_year("11165"), Some(9999));
+        assert_eq!(View::Discordian.parse_year("11166"), None);
+        assert_eq!(
+            View::Gregorian.choose_period(d(2024, 1, 31), 1),
+            Some(d(2024, 2, 29))
+        );
+        assert_eq!(
+            View::Gregorian.choose_year(d(2024, 2, 29), 2025),
+            Some(d(2025, 2, 28))
+        );
+        assert_eq!(
+            View::Discordian.choose_year(d(2024, 2, 29), 2028),
+            Some(d(2028, 2, 29))
+        );
+        assert_eq!(
+            View::Discordian.choose_year(d(2024, 2, 29), 2025),
+            Some(d(2025, 2, 28))
+        );
+        let day = View::Discordian.choose_period(d(2024, 2, 29), 4).unwrap();
+        assert_eq!(DiscordianDate::from_gregorian(day).position(), (4, 59));
+        assert_eq!(View::Discordian.choose_period(d(2024, 2, 29), 5), None);
+        for view in [View::Gregorian, View::Discordian] {
+            assert_eq!(view.jump(d(1, 1, 1), false), None);
+            assert_eq!(view.jump(d(9999, 12, 31), true), None);
+            assert_eq!(view.move_days(d(1, 1, 1), -1), None);
+            assert_eq!(view.move_days(d(9999, 12, 31), 1), None);
+        }
     }
 
     #[test]

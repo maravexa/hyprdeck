@@ -2,9 +2,12 @@
 """Private, view-only HyprDeck preview. Selected window or generated test source."""
 import argparse
 import hmac
+import os
+from pathlib import Path
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PAGE = b'''<!doctype html>
@@ -101,6 +104,7 @@ class Viewer(HTTPServer):
         self.frames = frames
         self.token = secrets.token_urlsafe(32)
         self.expired = threading.Event()
+        self.last_frame_at = None
         super().__init__(("127.0.0.1", 0), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
 
@@ -136,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             elif image is None:
                 self.reply(503, b"No current frame.")
             else:
+                self.server.last_frame_at = time.monotonic()
                 self.reply(200, image, "image/jpeg")
         else:
             self.reply(404, b"Not found.")
@@ -161,13 +166,25 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, choices=["test-pattern", "window"],
+    parser.add_argument("--source", required=True, choices=["test-pattern", "window", "virtual-workspace"],
                         help="window requires explicit portal selection (no monitor capture)")
     parser.add_argument("--seconds", type=int, choices=range(1, 901), metavar="1..900", default=300,
                         help="automatically stop after this many seconds (default: 300)")
+    parser.add_argument("--dependency-root", type=Path, help="user-local Weston/PipeWire package bundle")
+    parser.add_argument("--app", nargs=argparse.REMAINDER,
+                        help="trusted /usr/bin program and arguments for virtual workspace; default is a demo")
     args = parser.parse_args()
+    if args.source != "virtual-workspace" and (args.app is not None or args.dependency_root):
+        parser.error("--app and --dependency-root require --source virtual-workspace")
     try:
-        frames = Frames(args.source)
+        if args.source == "virtual-workspace":
+            from hyprdeck_virtual_source import VirtualFrames
+
+            data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+            frames = VirtualFrames(args.dependency_root or data_home / "hyprdeck/virtual-runtime",
+                                   args.app or [])
+        else:
+            frames = Frames(args.source)
     except Exception as exc:
         print(f"Preview could not start: {exc}", file=sys.stderr)
         return 1
@@ -177,8 +194,18 @@ def main():
                 viewer.expired.set()
                 viewer.shutdown()
 
-            timer = threading.Timer(args.seconds, stop)
-            timer.daemon = True
+            def monitor():
+                now = time.monotonic()
+                deadline = now + args.seconds
+                while not viewer.expired.wait(.15):
+                    now = time.monotonic()
+                    idle = viewer.last_frame_at is not None and now - viewer.last_frame_at > 5
+                    lost_source = args.source == "virtual-workspace" and frames.done.is_set()
+                    if now >= deadline or (args.source == "virtual-workspace" and idle) or lost_source:
+                        stop()
+                        return
+
+            timer = threading.Thread(target=monitor, daemon=True)
             timer.start()
             try:
                 print(f"http://{viewer.host}/#{viewer.token}", flush=True)
@@ -186,7 +213,7 @@ def main():
             except KeyboardInterrupt:
                 viewer.expired.set()
             finally:
-                timer.cancel()
+                viewer.expired.set()
     finally:
         frames.close()
     return 0

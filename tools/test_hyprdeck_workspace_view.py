@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import signal
 import unittest
 from urllib.parse import urlsplit
 
@@ -72,6 +73,43 @@ class PreviewTests(unittest.TestCase):
                 if cli.poll() is None:
                     cli.terminate()
                     cli.wait(timeout=5)
+
+    @unittest.skipUnless(os.environ.get("HYPRDECK_TEST_VIRTUAL_DEPS"), "opt-in isolated Weston fixture")
+    def test_virtual_workspace_real_frames_then_idle_teardown(self):
+        with subprocess.Popen([
+            sys.executable, str(CLI), "--source", "virtual-workspace",
+            "--dependency-root", os.environ["HYPRDECK_TEST_VIRTUAL_DEPS"],
+            "--seconds", "20",
+        ], stdout=subprocess.PIPE, text=True) as cli:
+            try:
+                address = urlsplit(cli.stdout.readline().strip())
+                self.assertEqual(address.hostname, "127.0.0.1")
+                self.assertTrue(address.fragment)
+
+                def fetch(path, token=None):
+                    c = http.client.HTTPConnection(address.hostname, address.port, timeout=4)
+                    try:
+                        headers = {"Authorization": "Bearer " + token} if token else {}
+                        c.request("GET", path, headers=headers)
+                        response = c.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        c.close()
+
+                self.assertEqual(fetch("/frame")[0], 403)
+                a_status, a = fetch("/frame", address.fragment)
+                time.sleep(.4)
+                b_status, b = fetch("/frame", address.fragment)
+                self.assertEqual([a_status, b_status], [200, 200])
+                self.assertTrue(a.startswith(b"\xff\xd8") and b.startswith(b"\xff\xd8"))
+                self.assertNotEqual(a, b)
+                self.assertEqual(cli.wait(timeout=8), 0)
+                with self.assertRaises(ConnectionRefusedError):
+                    fetch("/frame", address.fragment)
+            finally:
+                if cli.poll() is None:
+                    cli.send_signal(signal.SIGINT)
+                    cli.wait(timeout=6)
 
     def test_invalid_source_rejected_without_session(self):
         env = dict(os.environ)

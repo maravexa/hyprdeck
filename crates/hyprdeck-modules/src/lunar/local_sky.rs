@@ -4,7 +4,7 @@
 //! DE441 observer azimuth/elevation, quantity 4, APPARENT=AIRLESS (tests below).
 //! All angles inside the orbital series are degrees; all distances are Earth equatorial radii.
 
-use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Utc};
+use chrono::{Days, NaiveDate, TimeZone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SkyBody {
@@ -197,20 +197,6 @@ pub(super) struct Track {
 }
 
 impl Track {
-    pub fn new(body: SkyBody, utc: i64, lat: f64, lon: f64) -> Self {
-        let date = DateTime::from_timestamp(utc, 0)
-            .unwrap_or(DateTime::UNIX_EPOCH)
-            .with_timezone(&Local)
-            .date_naive();
-        let (start, end) = day_bounds(date, &Local)
-            .filter(|(a, b)| *a < *b)
-            .unwrap_or_else(|| {
-                let a = utc.div_euclid(86400) * 86400;
-                (a, a + 86400)
-            });
-        Self::for_day(body, utc, lat, lon, start, end)
-    }
-
     pub(super) fn for_day(
         body: SkyBody,
         utc: i64,
@@ -297,11 +283,10 @@ impl Track {
         }
     }
 
-    pub fn event_clock(&self, utc: i64) -> String {
+    pub fn event_minute(&self, utc: i64) -> i64 {
         // Use nearest minute, without assigning the last seconds of this day
         // to tomorrow's displayed midnight.
-        let rounded = ((utc + 30).div_euclid(60) * 60).min(self.day.1 - 1);
-        local_clock(rounded, "%H:%M")
+        ((utc + 30).div_euclid(60) * 60).min(self.day.1 - 1)
     }
 
     pub fn fraction(&self, utc: i64) -> f32 {
@@ -324,17 +309,10 @@ fn extreme(mut lo: i64, mut hi: i64, value: impl Fn(i64) -> f64) -> i64 {
         .unwrap_or(lo)
 }
 
-pub(super) fn local_clock(utc: i64, format: &str) -> String {
-    DateTime::<Utc>::from_timestamp(utc, 0)
-        .unwrap_or(DateTime::UNIX_EPOCH)
-        .with_timezone(&Local)
-        .format(format)
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
     #[test]
     fn independent_jpl_reference() {
         // Independently baked JPL Horizons DE441 Moon/301, site coord@399,
@@ -518,8 +496,9 @@ mod tests {
 
     #[test]
     fn observer_and_minute_track() {
-        let t = 1817110800;
-        let track = Track::new(SkyBody::Moon, t, LAT, LON);
+        let t = 1817110800_i64;
+        let start = t.div_euclid(86400) * 86400;
+        let track = Track::for_day(SkyBody::Moon, t, LAT, LON, start, start + 86400);
         assert_eq!(track.now.alt, position(SkyBody::Moon, t, LAT, LON).alt);
         assert!((track.now.alt - position(SkyBody::Moon, t, -LAT, LON + 180.).alt) > 1.);
         assert_eq!(bearing(359.), "N");

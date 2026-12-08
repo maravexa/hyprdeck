@@ -1,44 +1,9 @@
 use super::{
-    local_sky::{self, CrossingKind, SkyBody, Track},
+    local_sky::{self, CrossingKind, SkyBody},
     *,
 };
 use hyprdeck_core::{Color, MouseButton, Point, popup::raster_transform};
 use tiny_skia::{FillRule, Paint, PathBuilder};
-
-pub(super) struct Observer {
-    label: String,
-    coords: Option<(f64, f64)>,
-}
-
-impl Observer {
-    pub fn from_config(c: &LunarConfig) -> Self {
-        let coords = match (c.latitude, c.longitude) {
-            (None, None) => Some((local_sky::LAT, local_sky::LON)),
-            (Some(a), Some(b)) if (-90.0..=90.).contains(&a) && (-180.0..=180.).contains(&b) => {
-                Some((a, b))
-            }
-            _ => None,
-        };
-        let default = if coords == Some((local_sky::LAT, local_sky::LON)) {
-            "Rochester, NY"
-        } else {
-            "Local observer"
-        };
-        let label = c
-            .observer_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default)
-            .chars()
-            .take(50)
-            .collect();
-        Self { coords, label }
-    }
-    pub fn track(&self, body: SkyBody, utc: i64) -> Option<Track> {
-        self.coords.map(|(a, b)| Track::new(body, utc, a, b))
-    }
-}
 
 fn elevation_point(center: Point, radius: f32, altitude: f64) -> Point {
     let (sin, cos) = altitude.to_radians().sin_cos();
@@ -54,6 +19,124 @@ const MIDNIGHT: Color = [14, 29, 49, 255];
 const WHITE: Color = [242, 248, 255, 255];
 const GRAY: Color = [168, 181, 198, 255];
 const GRID: Color = [112, 138, 164, 120];
+
+fn triangle(pm: &mut Pixmap, c: Point, width: f32, height: f32, up: bool, color: Color) {
+    let dy = if up { height / 2. } else { -height / 2. };
+    let mut path = PathBuilder::new();
+    path.move_to(c.x, c.y - dy);
+    path.line_to(c.x - width / 2., c.y + dy);
+    path.line_to(c.x + width / 2., c.y + dy);
+    path.close();
+    if let Some(path) = path.finish() {
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+        paint.anti_alias = true;
+        pm.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
+    }
+}
+
+fn altitude_status(pm: &mut Pixmap, b: Rect, t: &ThemeContext, alt: f64) {
+    let up = alt >= 0.;
+    let color = if up { CYAN } else { GRAY };
+    let text = format!("{:+.1}°", if alt == 0. { 0. } else { alt });
+    let family = &t.fonts.family;
+    let width = render_utils::measure_text_line(&text, family, 14.) + 2.;
+    let right = b.x + b.width;
+    render_utils::draw_text(
+        pm,
+        &text,
+        Rect::new(right - 24. - width, b.y + 2., width, 18.),
+        family,
+        14.,
+        color,
+    );
+    triangle(pm, Point::new(right - 13., b.y + 11.), 14., 12., up, color);
+}
+
+const PICKER_ROW: f32 = 22.;
+const PICKER_PAD: f32 = 4.;
+
+fn picker_button(b: Rect) -> Rect {
+    Rect::new(b.x + 49., b.y + 1., b.width - 126., 21.)
+}
+
+fn picker_menu(b: Rect, choices: usize) -> Rect {
+    let button = picker_button(b);
+    Rect::new(
+        button.x,
+        button.y + button.height + 1.,
+        // Give long city names a little more room than the title row.
+        (button.width + 20.).min(254.),
+        (PICKER_ROW * choices as f32 + PICKER_PAD * 2.).min(b.height - 25.),
+    )
+}
+
+fn picker_row(menu: Rect, row: usize, choices: usize) -> Rect {
+    let row_height = (menu.height - PICKER_PAD * 2.) / choices as f32;
+    Rect::new(
+        menu.x + 3.,
+        menu.y + PICKER_PAD + row as f32 * row_height,
+        menu.width - 6.,
+        row_height,
+    )
+}
+
+fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPicker) {
+    let r = picker_button(b);
+    render_utils::fill_rounded_rect(pm, r, if o.open { CYAN } else { BLUE }, 5.);
+    render_utils::fill_rounded_rect(
+        pm,
+        Rect::new(r.x + 1., r.y + 1., r.width - 2., r.height - 2.),
+        MIDNIGHT,
+        4.,
+    );
+    render_utils::draw_text_ellipsis(
+        pm,
+        &o.current().label,
+        Rect::new(r.x + 7., r.y, r.width - 26., r.height),
+        &t.fonts.family,
+        12.,
+        WHITE,
+    );
+    triangle(
+        pm,
+        Point::new(r.x + r.width - 11., r.center().y),
+        8.,
+        5.,
+        o.open,
+        CYAN,
+    );
+}
+
+fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPicker) {
+    if !o.open {
+        return;
+    }
+    let r = picker_menu(b, o.choices.len());
+    render_utils::fill_rounded_rect(pm, r, BLUE, 6.);
+    render_utils::fill_rounded_rect(
+        pm,
+        Rect::new(r.x + 1., r.y + 1., r.width - 2., r.height - 2.),
+        MIDNIGHT,
+        5.,
+    );
+    for (i, option) in o.choices.iter().enumerate() {
+        let row = picker_row(r, i, o.choices.len());
+        let selected = i == o.selected;
+        if selected {
+            render_utils::fill_rounded_rect(pm, row, [26, 55, 76, 255], 4.);
+            render_utils::fill_circle(pm, Point::new(row.x + 9., row.center().y), 2.5, CYAN);
+        }
+        render_utils::draw_text_ellipsis(
+            pm,
+            &option.label,
+            Rect::new(row.x + 18., row.y, row.width - 23., row.height),
+            &t.fonts.family,
+            12.,
+            if selected { CYAN } else { WHITE },
+        );
+    }
+}
 
 fn elevation_diagram(pm: &mut Pixmap, c: Point, alt: f64, solar: bool, phase: f64) {
     const R: f32 = 29.;
@@ -183,17 +266,21 @@ impl LunarPopup {
         {
             return false;
         }
+        self.recompute_at(utc);
+        true
+    }
+
+    fn recompute_at(&mut self, utc: i64) {
         self.track = self
             .observer
             .as_ref()
-            .and_then(|o| o.track(self.sky_body, utc));
+            .and_then(|o| o.current().track(self.sky_body, utc));
         if self.sky_body == SkyBody::Moon {
             self.phase_fraction = local_sky::lunar_phase(utc);
             self.illumination_fraction =
                 (1. - (std::f64::consts::TAU * self.phase_fraction).cos()) / 2.;
             self.phase_name = phase_name_for_angle(self.phase_fraction).label().into();
         }
-        true
     }
 
     pub(super) fn handle_sky_event(
@@ -201,21 +288,47 @@ impl LunarPopup {
         event: &InputEvent,
         bounds: Rect,
     ) -> PopupEventResult {
-        if let InputEvent::MouseRelease {
+        self.handle_sky_event_at(event, bounds, chrono::Utc::now().timestamp())
+    }
+
+    pub(super) fn handle_sky_event_at(
+        &mut self,
+        event: &InputEvent,
+        bounds: Rect,
+        utc: i64,
+    ) -> PopupEventResult {
+        let InputEvent::MouseRelease {
             x,
             y,
             button: MouseButton::Left,
         } = *event
-            && self.track.is_some()
-            && bounds.width >= 260.
-            && bounds.height >= 200.
-            && bounds.contains(Point::new(x, y))
-        {
-            self.expanded = !self.expanded;
-            PopupEventResult::Handled
-        } else {
-            PopupEventResult::Ignored
+        else {
+            return PopupEventResult::Ignored;
+        };
+        let at = Point::new(x, y);
+        let Some(picker) = self.observer.as_mut() else {
+            return PopupEventResult::Ignored;
+        };
+        if bounds.width < 260. || bounds.height < 200. || !bounds.contains(at) {
+            return PopupEventResult::Ignored;
         }
+        if self.expanded && picker_button(bounds).contains(at) {
+            picker.open = !picker.open;
+        } else if picker.open {
+            let menu = picker_menu(bounds, picker.choices.len());
+            picker.open = false;
+            if menu.y + menu.height <= bounds.y + bounds.height
+                && let Some(i) = (0..picker.choices.len())
+                    .find(|&i| picker_row(menu, i, picker.choices.len()).contains(at))
+                && i != picker.selected
+            {
+                picker.selected = i;
+                self.recompute_at(utc);
+            }
+        } else {
+            self.expanded = !self.expanded;
+        }
+        PopupEventResult::Handled
     }
 
     pub(super) fn render_local_sky(
@@ -223,11 +336,12 @@ impl LunarPopup {
         pm: &mut Pixmap,
         t: &ThemeContext,
         b: Rect,
-        o: &Observer,
+        picker: &ObserverPicker,
     ) {
         if b.width < 180. || b.height < 42. {
             return;
         }
+        let o = picker.current();
         let line = |pm: &mut Pixmap, p: Point, q: Point, color: Color, width: f32| {
             render_utils::draw_line(pm, p, q, color, width);
         };
@@ -246,60 +360,46 @@ impl LunarPopup {
         let solar = self.sky_body == SkyBody::Sun;
         let body_name = if solar { "Sol" } else { "Luna" };
         let name_width = render_utils::measure_text_line(body_name, &t.fonts.family, 14.) + 2.;
-        let location = format!("· {}", o.label);
-        let heading = |pm: &mut Pixmap, width: f32| {
-            // The title is fixed, not an elidable user label. The elision
-            // helper's conservative heuristic can shorten a measured “Sol”.
-            render_utils::draw_text(
-                pm,
-                body_name,
-                Rect::new(b.x + 6., b.y + 3., name_width, 17.),
-                &t.fonts.family,
-                14.,
-                CYAN,
-            );
+        let interactive = self.expanded && b.width >= 260. && b.height >= 200.;
+        render_utils::draw_text(
+            pm,
+            body_name,
+            Rect::new(b.x + 6., b.y + 3., name_width, 17.),
+            &t.fonts.family,
+            14.,
+            CYAN,
+        );
+        if interactive {
+            render_picker_button(pm, t, b, picker);
+        } else {
             text(
                 pm,
-                &location,
+                &format!("· {}", o.label),
                 6. + name_width + 4.,
                 3.,
-                width - name_width - 4.,
+                b.width - name_width - if self.track.is_some() { 91. } else { 16. },
                 14.,
                 WHITE,
             );
-        };
+        }
         let Some(track) = &self.track else {
-            heading(pm, b.width - 12.);
             text(
                 pm,
-                "Set a valid latitude and longitude.",
+                "Choose a location or set valid coordinates.",
                 6.,
                 26.,
                 b.width - 12.,
                 13.,
                 GRAY,
             );
+            if interactive {
+                render_picker_menu(pm, t, b, picker);
+            }
             return;
         };
         let pos = track.now;
-        let status = if pos.alt >= 0. {
-            "above horizon"
-        } else {
-            "below horizon"
-        };
-        let status = format!("{:+.1}° · {status}", pos.alt);
-        let status_width = render_utils::estimate_text_width(&status, 12.) + 7.;
-        heading(pm, b.width - status_width - 18.);
-        text(
-            pm,
-            &status,
-            b.width - status_width - 6.,
-            3.,
-            status_width,
-            12.,
-            CYAN,
-        );
-        let date = local_sky::local_clock(track.minute * 60, "%a, %b %-d · UTC%:z");
+        altitude_status(pm, b, t, pos.alt);
+        let date = o.date_label(track.minute * 60);
         text(pm, &date, 6., 22., b.width - 12., 11., GRAY);
         if b.height < 200. || b.width < 260. {
             return;
@@ -323,7 +423,7 @@ impl LunarPopup {
                 "Daylight {}h {:02}m  ·  Solar noon {}",
                 min / 60,
                 min % 60,
-                track.event_clock(track.noon)
+                o.event_clock(track, track.noon)
             )
         } else {
             format!(
@@ -400,7 +500,7 @@ impl LunarPopup {
                 CrossingKind::Set => (1, "↓"),
             };
             if let Some(rect) = crossing_label_rect(pos.x, row == 0, label_span, mark, &labels) {
-                let label = format!("{glyph} {}", track.event_clock(evt.utc));
+                let label = format!("{glyph} {}", o.event_clock(track, evt.utc));
                 render_utils::fill_rounded_rect(pm, rect, MIDNIGHT, 4.);
                 text(
                     pm,
@@ -426,7 +526,7 @@ impl LunarPopup {
                 .crossings
                 .iter()
                 .filter(|e| e.kind == kind)
-                .map(|e| track.event_clock(e.utc))
+                .map(|e| o.event_clock(track, e.utc))
                 .peekable();
             if times.peek().is_none() {
                 format!("No {} today", label.to_ascii_lowercase())
@@ -454,7 +554,7 @@ impl LunarPopup {
             WHITE,
         );
         text(pm, &peak, 6., 187., b.width - 12., 12., GRAY);
-        if self.expanded {
+        if interactive {
             line(
                 pm,
                 pt(b.x + 6., b.y + 204.),
@@ -486,13 +586,14 @@ impl LunarPopup {
             );
             text(
                 pm,
-                "Device time zone. Ignores weather and obstructions.",
+                "Ignores weather and obstructions.",
                 6.,
                 235.,
                 b.width - 12.,
                 11.,
                 GRAY,
             );
+            render_picker_menu(pm, t, b, picker);
         }
     }
 }
@@ -500,6 +601,228 @@ impl LunarPopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(config: LunarConfig, body: SkyBody, utc: i64) -> LunarPopup {
+        let observer = ObserverPicker::new(&config);
+        let track = observer.current().track(body, utc);
+        LunarPopup {
+            sky_body: body,
+            expanded: false,
+            observer: Some(observer),
+            track,
+            phase_fraction: local_sky::lunar_phase(utc),
+            body_name: String::new(),
+            illumination_fraction: 0.,
+            phase_name: String::new(),
+        }
+    }
+
+    fn release(at: Point) -> InputEvent {
+        InputEvent::MouseRelease {
+            x: at.x,
+            y: at.y,
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn picker_changes_both_astronomy_and_clock_without_touching_other_body_or_height() {
+        let utc = chrono::DateTime::parse_from_rfc3339("2026-12-08T16:00:00Z")
+            .unwrap()
+            .timestamp();
+        let theme = super::super::tests::test_theme();
+        let mut sun = preview(LunarConfig::default(), SkyBody::Sun, utc);
+        let moon = preview(LunarConfig::default(), SkyBody::Moon, utc);
+        let compact = Rect::new(13., 17., 276., sun.desired_size(&theme).height);
+        let expanded = Rect {
+            height: 252.,
+            ..compact
+        };
+        assert_eq!(compact.height, 205.);
+        let city = "Tokyo";
+        let (choices, tokyo) = {
+            let picker = sun.observer.as_ref().unwrap();
+            (
+                picker.choices.len(),
+                picker.choices.iter().position(|o| o.label == city).unwrap(),
+            )
+        };
+        let before = sun.track.as_ref().unwrap().now.alt;
+        let tap = |p: &mut LunarPopup, at, b| {
+            assert!(matches!(
+                p.handle_sky_event_at(&release(at), b, utc),
+                PopupEventResult::Handled
+            ));
+        };
+        tap(&mut sun, compact.center(), compact);
+        assert_eq!(sun.desired_size(&theme).height, expanded.height);
+        tap(&mut sun, picker_button(expanded).center(), expanded);
+        assert!(sun.observer.as_ref().unwrap().open);
+        assert_eq!(sun.desired_size(&theme).height, expanded.height);
+        let menu = picker_menu(expanded, choices);
+        tap(
+            &mut sun,
+            picker_row(menu, tokyo, choices).center(),
+            expanded,
+        );
+        let picker = sun.observer.as_ref().unwrap();
+        assert!(!picker.open);
+        assert_eq!(picker.current().label, city);
+        let track = sun.track.as_ref().unwrap();
+        assert!((track.now.alt - before).abs() > 30.);
+        assert_eq!(
+            track.now.alt,
+            local_sky::position(SkyBody::Sun, utc, 35.6762, 139.6503).alt
+        );
+        assert!(
+            picker
+                .current()
+                .date_label(utc)
+                .starts_with("Wed, Dec 9 · UTC+09:00")
+        );
+        assert_eq!(moon.observer.as_ref().unwrap().selected, 0);
+        assert!(!moon.expanded);
+        // Outside the open menu, a click dismisses the list rather than
+        // collapsing the card. A normal card click still collapses it.
+        tap(&mut sun, picker_button(expanded).center(), expanded);
+        let outside = Point::new(expanded.x + 5., expanded.y + 207.);
+        tap(&mut sun, outside, expanded);
+        assert!(sun.expanded && !sun.observer.as_ref().unwrap().open);
+        tap(&mut sun, outside, expanded);
+        assert_eq!(sun.desired_size(&theme).height, compact.height);
+        tap(&mut sun, compact.center(), compact);
+        assert_eq!(sun.observer.as_ref().unwrap().current().label, city);
+        tap(&mut sun, picker_button(expanded).center(), expanded);
+        tap(&mut sun, picker_row(menu, 0, choices).center(), expanded);
+        assert_eq!(sun.track.as_ref().unwrap().now.alt, before);
+    }
+
+    #[test]
+    fn location_picker_can_recover_from_invalid_configured_coordinates() {
+        let utc = 1817110800;
+        let config = toml::from_str("latitude=10.5").unwrap();
+        let mut popup = preview(config, SkyBody::Moon, utc);
+        assert!(popup.track.is_none());
+        let b = Rect::new(0., 0., 260., 205.);
+        for at in [b.center(), picker_button(b).center()] {
+            assert!(matches!(
+                popup.handle_sky_event_at(&release(at), b, utc),
+                PopupEventResult::Handled
+            ));
+        }
+        let choices = popup.observer.as_ref().unwrap().choices.len();
+        let menu = picker_menu(b, choices);
+        let row = picker_row(menu, choices - 1, choices);
+        assert!(row.y + row.height <= b.height);
+        popup.handle_sky_event_at(&release(row.center()), b, utc);
+        assert_eq!(popup.observer.as_ref().unwrap().current().label, "Sydney");
+        assert!(popup.track.is_some());
+    }
+
+    #[test]
+    fn altitude_triangle_is_large_signed_vector_at_each_buffer_scale() {
+        use hyprdeck_core::PopupState;
+        let theme = super::super::tests::test_theme();
+        let utc = chrono::DateTime::parse_from_rfc3339("2026-12-08T16:00:00Z")
+            .unwrap()
+            .timestamp();
+        let b = Rect::new(13., 17., 276., 205.);
+        for (lat, lon, above) in [(43.1566, -77.6088, true), (35.6762, 139.6503, false)] {
+            let config = LunarConfig {
+                latitude: Some(lat),
+                longitude: Some(lon),
+                ..Default::default()
+            };
+            let sun = preview(config, SkyBody::Sun, utc);
+            assert_eq!(
+                sun.track.as_ref().unwrap().now.alt.is_sign_positive(),
+                above
+            );
+            let mut state = PopupState::new();
+            state.content = Some(Box::new(sun));
+            for scale in [1, 2] {
+                state.set_buffer_scale(scale);
+                state.dirty = true;
+                let mut pm = Pixmap::new(300 * scale as u32, 230 * scale as u32).unwrap();
+                state.render(&mut pm, &theme, b);
+                let px = |x: f32, y: f32| {
+                    pm.pixel((x * scale as f32) as u32, (y * scale as f32) as u32)
+                        .unwrap()
+                };
+                let c = Point::new(b.x + b.width - 13., b.y + 11.);
+                let (wide, narrow) = if above { (4., -4.) } else { (-4., 4.) };
+                let tip = px(c.x, c.y + narrow);
+                let body = px(c.x + 4., c.y + wide);
+                let outside = px(c.x + 4., c.y + narrow);
+                let color = if above { CYAN } else { GRAY };
+                assert!(tip.alpha() > 128);
+                assert_eq!([body.red(), body.green(), body.blue(), body.alpha()], color);
+                assert_eq!(outside.alpha(), 0);
+                let readout = (c.x as u32 - 58..c.x as u32 - 13).any(|x| {
+                    (b.y as u32..b.y as u32 + 20).any(|y| px(x as f32, y as f32).alpha() > 200)
+                });
+                assert!(readout, "signed degree text painted at {scale}x");
+            }
+        }
+    }
+
+    #[test]
+    fn location_menu_uses_logical_coordinates_and_does_not_overflow_at_each_scale() {
+        use hyprdeck_core::PopupState;
+        let theme = super::super::tests::test_theme();
+        let utc = 1817110800;
+        let b = Rect::new(13., 17., 260., 252.);
+        for scale in [1, 2] {
+            let config = LunarConfig {
+                latitude: Some(43.4),
+                longitude: Some(-77.5),
+                ..Default::default()
+            };
+            let mut popup = preview(config, SkyBody::Moon, utc);
+            popup.handle_sky_event_at(&release(b.center()), b, utc);
+            let choices = popup.observer.as_ref().unwrap().choices.len();
+            let menu = picker_menu(b, choices);
+            let row = picker_row(menu, choices - 1, choices);
+            let mut state = PopupState::new();
+            state.content = Some(Box::new(popup));
+            state.set_buffer_scale(scale);
+            let scale = scale as u32;
+            let raster = |p: &mut PopupState| {
+                let mut pm = Pixmap::new(300 * scale, 280 * scale).unwrap();
+                p.dirty = true;
+                p.render(&mut pm, &theme, b);
+                pm
+            };
+            let before = raster(&mut state);
+            assert!(matches!(
+                state.handle_event(&release(picker_button(b).center()), b),
+                Some(PopupEventResult::Handled)
+            ));
+            let open = raster(&mut state);
+            let x = (row.x + 2.) as u32 * scale;
+            let y = row.center().y as u32 * scale;
+            assert_ne!(before.pixel(x, y), open.pixel(x, y));
+            let last = ((b.y + b.height) as u32) * scale;
+            assert!(
+                open.pixels()
+                    .chunks_exact((300 * scale) as usize)
+                    .skip(last as usize)
+                    .flatten()
+                    .all(|p| p.alpha() == 0)
+            );
+            assert_eq!(
+                state.content.as_ref().unwrap().desired_size(&theme).height,
+                b.height
+            );
+            assert!(matches!(
+                state.handle_event(&release(row.center()), b),
+                Some(PopupEventResult::Handled)
+            ));
+            let selected = raster(&mut state);
+            assert_ne!(open.pixel(x, y), selected.pixel(x, y));
+            assert_ne!(before.data(), selected.data());
+        }
+    }
 
     #[test]
     fn crossing_times_move_off_the_current_symbol_at_any_chart_position() {

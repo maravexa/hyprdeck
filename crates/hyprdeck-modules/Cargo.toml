@@ -12,6 +12,8 @@ description = "Built-in panel modules for HyprDeck"
 [dependencies]
 hyprdeck-core     = { workspace = true }
 chrono            = { workspace = true }
+# Read the OS IANA time-zone database; no network or bundled data.
+jiff              = { version = "0.2.38", default-features = false, features = ["tzdb-zoneinfo"] }
 reqwest           = { workspace = true }
 nix               = { workspace = true }
 freedesktop-icons = { workspace = true }

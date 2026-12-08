@@ -12,6 +12,7 @@
 //! canvas.
 
 mod local_sky;
+mod observer;
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -243,9 +244,11 @@ impl LunarModule {
     }
 
     pub(crate) fn solar_popup_content(&self) -> Option<Box<dyn PopupContent>> {
-        let observer = Observer::from_config(&self.config);
+        let observer = ObserverPicker::new(&self.config);
         let sky_body = local_sky::SkyBody::Sun;
-        let track = observer.track(sky_body, chrono::Utc::now().timestamp());
+        let track = observer
+            .current()
+            .track(sky_body, chrono::Utc::now().timestamp());
         Some(Box::new(LunarPopup {
             observer: Some(observer),
             sky_body,
@@ -456,14 +459,14 @@ impl PanelModule for LunarModule {
         };
         let illumination_fraction = (1.0 - (std::f64::consts::TAU * phase_fraction).cos()) / 2.0;
         let observer = if body == Body::Luna {
-            Some(Observer::from_config(&self.config))
+            Some(ObserverPicker::new(&self.config))
         } else {
             None
         };
         let sky_body = local_sky::SkyBody::Moon;
         let track = observer
             .as_ref()
-            .and_then(|o| o.track(sky_body, now.timestamp()));
+            .and_then(|o| o.current().track(sky_body, now.timestamp()));
         Some(Box::new(LunarPopup {
             expanded: false,
             observer,
@@ -550,7 +553,7 @@ impl PanelModule for LunarModule {
 pub struct LunarPopup {
     sky_body: local_sky::SkyBody,
     expanded: bool,
-    observer: Option<Observer>,
+    observer: Option<ObserverPicker>,
     track: Option<local_sky::Track>,
     phase_fraction: f64,
     body_name: String,
@@ -634,12 +637,13 @@ impl PopupContent for LunarPopup {
 
 #[path = "lunar/sky_view.rs"]
 mod sky_view;
-use sky_view::Observer;
+use observer::ObserverPicker;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+    use observer::Observer;
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -733,7 +737,7 @@ mod tests {
         }
     }
 
-    fn test_theme() -> ThemeContext {
+    pub(super) fn test_theme() -> ThemeContext {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         ThemeContext {
             colors: ColorPalette {

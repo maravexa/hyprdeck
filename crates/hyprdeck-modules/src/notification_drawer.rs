@@ -23,6 +23,16 @@ const CYAN: [u8; 4] = [106, 222, 250, 255];
 const DISMISS_INK: [u8; 4] = [255, 164, 169, 255];
 const DISMISS_BUTTON: [u8; 4] = [120, 36, 52, 255];
 const CLEAR_PREVIEW_BORDER: [u8; 4] = [246, 92, 104, 255];
+const PULSE_SECONDS: f32 = 1.65;
+const PULSE_FRAME_SECONDS: f32 = 1. / 24.;
+const PULSE_DURATION: f32 = 5.;
+
+fn preview_border(seconds: f32) -> [u8; 4] {
+    let mut color = CLEAR_PREVIEW_BORDER;
+    let wave = (1. + (seconds * std::f32::consts::TAU / PULSE_SECONDS).cos()) / 2.;
+    color[3] = (155. + wave * 100.).round() as u8;
+    color
+}
 const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
 
 #[derive(Default)]
@@ -97,6 +107,8 @@ impl PanelModule for NotificationWidget {
             offset: 0.,
             expanded: None,
             clear_hover: false,
+            pulse_elapsed: 0.,
+            pulse_frame: 0.,
             layout: RefCell::new(ExpandedLayout::default()),
             icons: RefCell::new(HashMap::new()),
         }))
@@ -128,6 +140,8 @@ struct Drawer {
     offset: f32,
     expanded: Option<u64>,
     clear_hover: bool,
+    pulse_elapsed: f32,
+    pulse_frame: f32,
     icons: RefCell<CachedIcons>,
     layout: RefCell<ExpandedLayout>,
 }
@@ -390,7 +404,7 @@ impl Drawer {
             );
         }
         if self.clear_hover {
-            draw::stroke_rounded_rect(canvas, r, CLEAR_PREVIEW_BORDER, 8., 2.);
+            draw::stroke_rounded_rect(canvas, r, preview_border(self.pulse_elapsed), 8., 2.);
         }
     }
 }
@@ -564,6 +578,8 @@ impl PopupContent for Drawer {
                 let hovered =
                     !self.cards.is_empty() && Self::clear_button(bounds).contains(Point::new(x, y));
                 if std::mem::replace(&mut self.clear_hover, hovered) != hovered {
+                    self.pulse_elapsed = 0.;
+                    self.pulse_frame = 0.;
                     PopupEventResult::Handled
                 } else {
                     PopupEventResult::Ignored
@@ -591,6 +607,26 @@ impl PopupContent for Drawer {
                 PopupEventResult::Handled
             }
             _ => PopupEventResult::Ignored,
+        }
+    }
+
+    fn is_animating(&self) -> bool {
+        self.clear_hover
+            && self.pulse_elapsed < PULSE_DURATION
+            && std::env::var_os("HYPRDECK_REDUCED_MOTION").is_none()
+    }
+
+    fn tick_animation(&mut self, dt: f32) -> bool {
+        if !self.is_animating() {
+            return false;
+        }
+        self.pulse_elapsed = (self.pulse_elapsed + dt.max(0.)).min(PULSE_DURATION);
+        self.pulse_frame += dt.max(0.);
+        if self.pulse_elapsed >= PULSE_DURATION || self.pulse_frame >= PULSE_FRAME_SECONDS {
+            self.pulse_frame %= PULSE_FRAME_SECONDS;
+            true
+        } else {
+            false
         }
     }
 
@@ -640,6 +676,8 @@ mod tests {
             offset: 0.,
             expanded: None,
             clear_hover: false,
+            pulse_elapsed: 0.,
+            pulse_frame: 0.,
             icons: RefCell::default(),
             layout: RefCell::default(),
         }
@@ -654,6 +692,21 @@ mod tests {
             },
             bounds,
         )
+    }
+
+    #[test]
+    fn border_pulse_is_slow_and_remains_visible() {
+        assert_eq!(preview_border(0.)[3], 255);
+        assert_eq!(preview_border(PULSE_SECONDS / 2.)[3], 155);
+        assert_eq!(preview_border(PULSE_SECONDS)[3], 255);
+        let mut d = drawer("sample");
+        d.clear_hover = true;
+        if d.is_animating() {
+            assert!(!d.tick_animation(PULSE_FRAME_SECONDS / 2.));
+            assert!(d.tick_animation(PULSE_FRAME_SECONDS));
+            assert!(d.tick_animation(PULSE_DURATION));
+            assert!(!d.is_animating());
+        }
     }
 
     #[test]

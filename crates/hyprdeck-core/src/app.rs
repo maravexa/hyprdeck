@@ -134,13 +134,16 @@ impl App {
         any_dirty
     }
 
-    /// Tick auto-hide and dock animations on all panels.
+    /// Tick auto-hide, dock, and popup animations on all panels.
     /// Returns true if any panel is still animating.
     pub fn tick_animations(&mut self, dt: f32) -> bool {
         let mut any_animating = false;
         for output in self.outputs.values_mut() {
             for panel in &mut output.panels {
                 if panel.tick_auto_hide(dt) {
+                    any_animating = true;
+                }
+                if panel.popup.tick_animation(dt) {
                     any_animating = true;
                 }
                 if panel.layout.tick_animation(dt) {
@@ -155,9 +158,9 @@ impl App {
     /// Returns true if any panel across all outputs is currently animating.
     pub fn is_animating(&self) -> bool {
         self.outputs.values().any(|o| {
-            o.panels
-                .iter()
-                .any(|p| p.is_auto_hide_animating() || p.layout.is_animating())
+            o.panels.iter().any(|p| {
+                p.is_auto_hide_animating() || p.layout.is_animating() || p.popup.is_animating()
+            })
         })
     }
 

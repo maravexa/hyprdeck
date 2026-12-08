@@ -66,6 +66,16 @@ pub trait PopupContent: Send {
         DEFAULT_POPUP_SCALE
     }
 
+    /// Whether this popup needs frame callbacks beyond its normal update cadence.
+    fn is_animating(&self) -> bool {
+        false
+    }
+
+    /// Advance an animation, returning true only when it needs to be repainted.
+    fn tick_animation(&mut self, _dt: f32) -> bool {
+        false
+    }
+
     /// Clear pointer-only cues when the cursor leaves the popup.
     fn pointer_left(&mut self) -> bool {
         false
@@ -179,6 +189,14 @@ impl PopupContent for ScaledPopupContent {
         self.inner.update()
     }
 
+    fn is_animating(&self) -> bool {
+        self.inner.is_animating()
+    }
+
+    fn tick_animation(&mut self, dt: f32) -> bool {
+        self.inner.tick_animation(dt)
+    }
+
     fn pointer_left(&mut self) -> bool {
         self.inner.pointer_left()
     }
@@ -203,6 +221,8 @@ impl PopupContent for ScaledPopupContent {
 pub struct PopupState {
     /// ID of the module whose popup is open. `None` = no popup.
     pub active_module: Option<String>,
+    /// Optional identity shared by multiple triggering widgets.
+    pub active_group: Option<String>,
     /// Popup content renderer.
     pub content: Option<Box<dyn PopupContent>>,
     /// Whether the popup content has changed and needs repainting.
@@ -226,7 +246,7 @@ pub struct PopupState {
     /// Popup surface height in pixels (set by `attach_surface`).
     pub height: u32,
     buffer_scale: u32,
-    trigger_bounds: Option<Rect>,
+    trigger_bounds: Vec<Rect>,
 }
 
 impl PopupState {
@@ -234,6 +254,7 @@ impl PopupState {
     pub fn new() -> Self {
         Self {
             active_module: None,
+            active_group: None,
             content: None,
             dirty: false,
             configured: false,
@@ -243,7 +264,7 @@ impl PopupState {
             width: 0,
             height: 0,
             buffer_scale: 1,
-            trigger_bounds: None,
+            trigger_bounds: Vec::new(),
         }
     }
 
@@ -255,13 +276,14 @@ impl PopupState {
         self.pool = None;
         self.canvas = None;
         self.active_module = None;
+        self.active_group = None;
         self.content = None;
         self.dirty = false;
         self.configured = false;
         self.width = 0;
         self.height = 0;
         self.buffer_scale = 1;
-        self.trigger_bounds = None;
+        self.trigger_bounds.clear();
     }
 
     /// Open a popup for `module_id`, closing any existing popup first.
@@ -309,8 +331,8 @@ impl PopupState {
     }
 
     /// Remember the triggering widget's rectangle in popup-local logical coordinates.
-    pub fn set_trigger_bounds(&mut self, bounds: Rect) {
-        self.trigger_bounds = Some(bounds);
+    pub fn set_trigger_bounds(&mut self, bounds: Vec<Rect>) {
+        self.trigger_bounds = bounds;
     }
 
     /// All public dimensions and pointer coordinates stay surface-local logical pixels.
@@ -361,6 +383,25 @@ impl PopupState {
         if let Some(content) = &mut self.content {
             self.dirty |= content.pointer_left();
         }
+    }
+
+    /// Whether an open popup is requesting animation frames.
+    pub fn is_animating(&self) -> bool {
+        self.content
+            .as_ref()
+            .is_some_and(|content| content.is_animating())
+    }
+
+    /// Tick a popup effect without causing a redraw of the bar.
+    pub fn tick_animation(&mut self, dt: f32) -> bool {
+        let Some(content) = &mut self.content else {
+            return false;
+        };
+        if !content.is_animating() {
+            return false;
+        }
+        self.dirty |= content.tick_animation(dt);
+        content.is_animating()
     }
 
     /// Tick the popup content. Returns `true` if a redraw is needed.
@@ -503,7 +544,8 @@ impl PopupState {
             if !bounds.contains(point)
                 && self
                     .trigger_bounds
-                    .is_some_and(|trigger| trigger.contains(point))
+                    .iter()
+                    .any(|trigger| trigger.contains(point))
             {
                 self.close();
                 return Some(PopupEventResult::Close);

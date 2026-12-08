@@ -185,6 +185,11 @@ pub trait PanelModule: Send {
         false
     }
 
+    /// Shared popup identity for widgets that open one combined drawer.
+    fn popup_group(&self) -> Option<&str> {
+        None
+    }
+
     /// Return the popup content for this module.
     ///
     /// Called by the panel on left-click when [`has_popup`][PanelModule::has_popup]

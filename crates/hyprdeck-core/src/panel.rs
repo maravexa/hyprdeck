@@ -356,7 +356,15 @@ impl Panel {
                             .find(|m| m.id() == module_id.as_str())
                             .map(|m| m.has_popup())
                             .unwrap_or(false);
-                        if self.popup.active_module.as_deref() == Some(module_id.as_str()) {
+                        let group = self
+                            .modules
+                            .iter()
+                            .find(|m| m.id() == module_id.as_str())
+                            .and_then(|m| m.popup_group())
+                            .map(str::to_owned);
+                        if self.popup.active_module.as_deref() == Some(module_id.as_str())
+                            || (group.is_some() && self.popup.active_group == group)
+                        {
                             // Toggling off must not ask the module to re-create content.
                             self.popup.close();
                             self.dirty = true;
@@ -376,6 +384,7 @@ impl Panel {
                                 return InputResult::None;
                             };
                             self.popup.open(module_id.clone(), content);
+                            self.popup.active_group = group;
                             self.dirty = true;
                             return InputResult::OpenPopup {
                                 module_id: module_id.clone(),
@@ -406,6 +415,31 @@ impl Panel {
         }
 
         InputResult::None
+    }
+
+    /// Current panel-local hit rectangles for all widgets sharing this popup.
+    pub fn popup_trigger_bounds(&self, fallback: Rect) -> Vec<Rect> {
+        let Some(group) = self.popup.active_group.as_deref() else {
+            return vec![fallback];
+        };
+        let Some(layout) = &self.last_layout else {
+            return vec![fallback];
+        };
+        let bounds: Vec<_> = layout
+            .module_bounds
+            .iter()
+            .filter(|(id, _)| {
+                self.modules
+                    .iter()
+                    .any(|m| m.id() == id && m.popup_group() == Some(group))
+            })
+            .map(|(_, bounds)| *bounds)
+            .collect();
+        if bounds.is_empty() {
+            vec![fallback]
+        } else {
+            bounds
+        }
     }
 
     /// Attach a freshly-created popup Wayland surface to this panel.

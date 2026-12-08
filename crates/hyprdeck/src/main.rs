@@ -217,11 +217,12 @@ fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
         .clamp(edge, (extent as f32 - popup_extent as f32 - edge).max(edge))
 }
 
-fn uses_sidebar(module_id: &str) -> bool {
-    matches!(
-        module_id,
-        hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID
-    )
+fn uses_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
+    popup.active_group.as_deref() == Some("time_details")
+        || matches!(
+            popup.active_module.as_deref(),
+            Some(hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID)
+        )
 }
 
 impl AppState {
@@ -526,7 +527,7 @@ impl AppState {
         qh: &QueueHandle<AppState>,
     ) {
         // ── Read desired size from popup content ──────────────────────────────
-        let (width, height, edge, panel_w, panel_h, output_w, output_h) = {
+        let (width, height, edge, panel_w, panel_h, output_w, output_h, sidebar) = {
             let Some(output) = self.app.outputs.get(output_name) else {
                 return;
             };
@@ -553,7 +554,8 @@ impl AppState {
                 ),
             };
             let w = (size.width.ceil() as u32).clamp(1, max_width);
-            let h = if uses_sidebar(module_id) && panel.edge == Edge::Top {
+            let sidebar = uses_sidebar(&panel.popup) && panel.edge == Edge::Top;
+            let h = if sidebar {
                 let bottom = output
                     .panels
                     .iter()
@@ -577,12 +579,12 @@ impl AppState {
                 panel.surface_height,
                 output.width,
                 output.height,
+                sidebar,
             )
         };
 
         let wl_output = self.wl_outputs.get(output_name).cloned();
 
-        let sidebar = uses_sidebar(module_id) && edge == Edge::Top;
         let scale = wl_output
             .as_ref()
             .and_then(|out| self.output_state.info(out))
@@ -702,12 +704,13 @@ impl AppState {
         let output = self.app.outputs.get_mut(output_name).unwrap();
         output.panels[panel_idx].popup.set_buffer_scale(scale);
         output.panels[panel_idx].attach_popup_surface(layer, pool, width, height);
-        output.panels[panel_idx].popup.set_trigger_bounds(Rect::new(
-            module_bounds.x - popup_x,
-            module_bounds.y - popup_y,
-            module_bounds.width,
-            module_bounds.height,
-        ));
+        let panel = &mut output.panels[panel_idx];
+        let bounds = panel
+            .popup_trigger_bounds(module_bounds)
+            .into_iter()
+            .map(|r| Rect::new(r.x - popup_x, r.y - popup_y, r.width, r.height))
+            .collect();
+        panel.popup.set_trigger_bounds(bounds);
     }
 
     /// Process an [`InputResult`] that was returned by a panel's `handle_input`.
@@ -1194,9 +1197,7 @@ impl PointerHandler for AppState {
                             .outputs
                             .get(&output_name)
                             .and_then(|out| out.panels.get(panel_idx))
-                            .is_some_and(|p| {
-                                p.popup.active_module.as_deref().is_some_and(uses_sidebar)
-                            })
+                            .is_some_and(|p| uses_sidebar(&p.popup))
                         {
                             let input = InputEvent::MouseMove {
                                 x: event.position.0 as f32,
@@ -1239,13 +1240,7 @@ impl PointerHandler for AppState {
                             .outputs
                             .get(&output_name)
                             .and_then(|out| out.panels.get(panel_idx))
-                            .is_some_and(|panel| {
-                                panel
-                                    .popup
-                                    .active_module
-                                    .as_deref()
-                                    .is_some_and(uses_sidebar)
-                            });
+                            .is_some_and(|panel| uses_sidebar(&panel.popup));
                         if !is_dragging && !sidebar {
                             self.popup_close
                                 .schedule(&output_name, panel_idx, Instant::now());

@@ -265,7 +265,16 @@ impl Drawer {
             8.,
         );
         let icon_r = Rect::new(r.x, r.y, CARD_HEIGHT, CARD_HEIGHT);
-        draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 8.);
+        draw::fill_rounded_rect(
+            canvas,
+            icon_r,
+            if self.clear_hover {
+                [71, 25, 39, 255]
+            } else {
+                [18, 29, 50, 250]
+            },
+            8.,
+        );
         if card.agent_reload {
             draw::fill_rounded_rect(
                 canvas,

@@ -1177,11 +1177,22 @@ impl PointerHandler for AppState {
                         self.find_popup_owner(&event.surface)
                     {
                         self.popup_close.cancel(&output_name, panel_idx);
-                        let input = InputEvent::MouseMove {
-                            x: event.position.0 as f32,
-                            y: event.position.1 as f32,
-                        };
-                        self.dispatch_popup_event(&output_name, panel_idx, input);
+                        if self
+                            .app
+                            .outputs
+                            .get(&output_name)
+                            .and_then(|out| out.panels.get(panel_idx))
+                            .is_some_and(|p| {
+                                p.popup.active_module.as_deref()
+                                    == Some(hyprdeck_modules::notification_drawer::ID)
+                            })
+                        {
+                            let input = InputEvent::MouseMove {
+                                x: event.position.0 as f32,
+                                y: event.position.1 as f32,
+                            };
+                            self.dispatch_popup_event(&output_name, panel_idx, input);
+                        }
                     }
                 }
 

@@ -27,15 +27,10 @@ const ROW: f32 = 50.;
 const GAP: f32 = 8.;
 const MARGIN: f32 = 12.;
 
-/// Optical bounds and stroke weight for the two adjacent right-edge controls.
+/// Share the Moon and HyprCube's standard icon box on the top bar.
 pub(crate) fn status_glyph(bounds: Rect, theme: &ThemeContext) -> (Rect, f32) {
     let content = draw::icon_content_rect(bounds, theme.icon_padding);
-    let side = content.width * 0.75;
-    let center = content.center();
-    (
-        Rect::new(center.x - side / 2., center.y - side / 2., side, side),
-        side * 0.21,
-    )
+    (content, content.width * 0.19)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, Deserialize)]

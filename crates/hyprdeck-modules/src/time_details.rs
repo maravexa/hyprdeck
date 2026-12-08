@@ -11,14 +11,11 @@ use crate::render_utils as draw;
 
 pub const ID: &str = "time_details";
 const MODULE_IDS: [&str; 3] = ["clock", "calendar", "lunar"];
-const CLOCK: usize = 0;
-const FIRST_SKY_CARD: usize = 2;
+const CALENDAR: usize = 1;
 const BG: [u8; 4] = [11, 21, 43, 235];
 const CARD: [u8; 4] = [29, 42, 66, 235];
 const TEXT: [u8; 4] = [229, 239, 255, 255];
-const CYAN: [u8; 4] = [106, 222, 250, 255];
 const HEADER: f32 = 52.;
-const CARD_TITLE: f32 = 30.;
 const MARGIN: f32 = 12.;
 const INSET: f32 = 6.;
 const GAP: f32 = 8.;
@@ -92,8 +89,17 @@ impl PanelModule for TimeTrigger {
                 .find(|module| module.id() == id && module.popup_group() == Some(ID))
         };
         let content = |id| find(id)?.popup_content();
-        let (Some(clock), Some(calendar), Some(luna)) =
-            (content("clock"), content("calendar"), find("lunar"))
+        let calendar_trigger = self.id() == "calendar";
+        let calendar = find("calendar").and_then(|module| {
+            if calendar_trigger {
+                module
+                    .supplementary_popup_content("calendar-expanded")
+                    .or_else(|| module.popup_content())
+            } else {
+                module.popup_content()
+            }
+        });
+        let (Some(clock), Some(calendar), Some(luna)) = (content("clock"), calendar, find("lunar"))
         else {
             return self.0.popup_content();
         };
@@ -102,7 +108,7 @@ impl PanelModule for TimeTrigger {
         };
         let mut children = vec![clock, calendar, moon];
         children.extend(luna.supplementary_popup_content("sol"));
-        Some(Box::new(TimeDetails::new(children)))
+        Some(Box::new(TimeDetails::new(children, calendar_trigger)))
     }
 }
 
@@ -117,15 +123,17 @@ struct TimeDetails {
     scroll: Cell<f32>,
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
+    focused_card: Option<usize>,
 }
 
 impl TimeDetails {
-    fn new(children: Vec<Box<dyn PopupContent>>) -> Self {
+    fn new(children: Vec<Box<dyn PopupContent>>, calendar_trigger: bool) -> Self {
         Self {
             children,
             scroll: Cell::new(0.),
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
+            focused_card: calendar_trigger.then_some(CALENDAR),
         }
     }
 
@@ -134,19 +142,17 @@ impl TimeDetails {
         let mut sections: Vec<Section> = self
             .children
             .iter()
-            .enumerate()
-            .map(|(i, child)| {
-                let header = if i == CLOCK { CARD_TITLE } else { INSET };
+            .map(|child| {
                 let content = child.desired_size(theme);
                 let card = Rect::new(
                     MARGIN,
                     y,
                     (width - 2. * MARGIN).max(0.),
-                    header + content.height + INSET,
+                    INSET + content.height + INSET,
                 );
                 let body = Rect::new(
                     card.x + INSET,
-                    card.y + header,
+                    card.y + INSET,
                     (card.width - 2. * INSET).max(0.),
                     content.height,
                 );
@@ -222,21 +228,6 @@ impl PopupContent for TimeDetails {
                 continue;
             }
             draw::fill_rounded_rect(&mut list, card, CARD, 8.);
-            if i == CLOCK {
-                draw::draw_text(
-                    &mut list,
-                    "Clock",
-                    Rect::new(
-                        card.x + 12.,
-                        card.y + 2.,
-                        (card.width - 24.).max(1.),
-                        CARD_TITLE - 4.,
-                    ),
-                    &theme.fonts.family,
-                    14.,
-                    CYAN,
-                );
-            }
             // Render nested popups in their own canvas: preserve clipping and
             // output density without retaining a duplicate module instance.
             if body.y + body.height > 0.
@@ -281,13 +272,25 @@ impl PopupContent for TimeDetails {
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
                 self.scroll_by(dy.signum() * 48.)
             }
-            InputEvent::KeyPress { key, .. } => match key {
-                0xff52 => self.scroll_by(-48.),                              // Up
-                0xff54 => self.scroll_by(48.),                               // Down
-                0xff55 => self.scroll_by(-(bounds.height - HEADER).max(1.)), // Page Up
-                0xff56 => self.scroll_by((bounds.height - HEADER).max(1.)),  // Page Down
-                _ => PopupEventResult::Ignored,
-            },
+            InputEvent::KeyPress { key, .. } => {
+                if let Some(i) = self.focused_card
+                    && let Some(section) = self.sections.borrow().get(i).copied()
+                {
+                    let body = section.body;
+                    let result = self.children[i]
+                        .handle_event(event, Rect::new(0., 0., body.width, body.height));
+                    if !matches!(result, PopupEventResult::Ignored) {
+                        return result;
+                    }
+                }
+                match key {
+                    0xff52 => self.scroll_by(-48.),                              // Up
+                    0xff54 => self.scroll_by(48.),                               // Down
+                    0xff55 => self.scroll_by(-(bounds.height - HEADER).max(1.)), // Page Up
+                    0xff56 => self.scroll_by((bounds.height - HEADER).max(1.)),  // Page Down
+                    _ => PopupEventResult::Ignored,
+                }
+            }
             InputEvent::MousePress { x, y, .. }
             | InputEvent::MouseRelease { x, y, .. }
             | InputEvent::MouseMove { x, y }
@@ -295,13 +298,11 @@ impl PopupContent for TimeDetails {
             {
                 let sections = self.sections.borrow();
                 let point = Point::new(x, y - HEADER);
-                let Some((i, section)) = sections.iter().enumerate().find(|(i, section)| {
-                    if *i >= FIRST_SKY_CARD {
-                        section.card.contains(point)
-                    } else {
-                        section.body.contains(point)
-                    }
-                }) else {
+                let Some((i, section)) = sections
+                    .iter()
+                    .enumerate()
+                    .find(|(_, section)| section.card.contains(point))
+                else {
                     return PopupEventResult::Ignored;
                 };
                 let body = section.body;
@@ -316,8 +317,14 @@ impl PopupContent for TimeDetails {
                     }
                     _ => InputEvent::MouseMove { x, y },
                 };
-                self.children[i]
-                    .handle_event(&translated, Rect::new(0., 0., body.width, body.height))
+                let result = self.children[i]
+                    .handle_event(&translated, Rect::new(0., 0., body.width, body.height));
+                if matches!(event, InputEvent::MouseRelease { .. })
+                    && !matches!(result, PopupEventResult::Ignored)
+                {
+                    self.focused_card = Some(i);
+                }
+                result
             }
             _ => PopupEventResult::Ignored,
         }

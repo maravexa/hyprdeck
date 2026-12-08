@@ -203,6 +203,11 @@ pub trait PanelModule: Send {
         None
     }
 
+    /// Optional secondary content supplied by this module to its grouped drawer.
+    fn supplementary_popup_content(&self, _id: &str) -> Option<Box<dyn crate::popup::PopupContent>> {
+        None
+    }
+
     /// Build a popup from the current live sibling widgets when needed.
     fn grouped_popup_content(
         &self,

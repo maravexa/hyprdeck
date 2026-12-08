@@ -125,3 +125,23 @@ after changing configuration or theme files.
 
 For project workflow and mandatory pull-request checks, see
 [Contributing](../CONTRIBUTING.md).
+
+### Scoped validation on Hyprland
+
+From a local terminal, run `cargo run -p hyprdeck-core --example observe-target -- observe PID EXACT_APP_ID SECONDS`.
+Select only the intended local process and app ID. The test runner or operator must deliberately start each run.
+The observer prints a start notice and stops on Ctrl-C, target loss, ambiguous windows, or timeout (1–60 seconds).
+It does not install a daemon, grant permissions, synthesize input, record screenshots, or read keystrokes.
+It requests compositor clients, active window and monitors internally; only the selected window's
+focus, workspace ID/visibility, fullscreen, backend and output scale are emitted. It creates no files.
+Keep stdout on the terminal, or set `umask 077` before saving a receipt. Never publish raw desktop logs.
+
+**A focused window is not proof the mouse works.** For diagnosis, correlate an independently
+observed application outcome from the same run, not an inferred result from compositor focus.
+The offline `correlate` subcommand accepts one JSON pair on stdin: an unmodified observer sample
+and an adapter receipt with `schema: 1`, the same random `session`, `pid`, Linux process
+`start_ticks`, and one `outcome` (`camera_moved`, `map_opened`, `map_closed`, `focus_released`,
+or `capture_acquired`). An adapter must bind its source to that game process and observe the
+outcome after the session starts. This is correlation, not attestation. No adapter or input
+driver is automatically enabled; a missing receipt is not a pass. Native versus editor-embedded
+operation and real versus synthetic input must be recorded by the test runner separately.

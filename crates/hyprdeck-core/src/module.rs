@@ -197,6 +197,14 @@ pub trait PanelModule: Send {
     fn popup_content(&self) -> Option<Box<dyn crate::popup::PopupContent>> {
         None
     }
+
+    /// Build a popup from the current live sibling widgets when needed.
+    fn grouped_popup_content(
+        &self,
+        _modules: &[Box<dyn PanelModule>],
+    ) -> Option<Box<dyn crate::popup::PopupContent>> {
+        self.popup_content()
+    }
 }
 
 #[cfg(test)]

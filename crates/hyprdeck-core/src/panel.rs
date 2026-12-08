@@ -375,7 +375,7 @@ impl Panel {
                                 .modules
                                 .iter()
                                 .find(|m| m.id() == module_id.as_str())
-                                .and_then(|m| m.popup_content())
+                                .and_then(|m| m.grouped_popup_content(&self.modules))
                             else {
                                 tracing::warn!(
                                     "Module '{}' advertises a popup but returned no content",

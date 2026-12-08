@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Offscreen session integration test on a Linux host with KWin and GTK 3.
+set -euo pipefail
+launcher="$(dirname -- "$0")/hyprdeck-background"
+if "$launcher" -- /bin/bash; then
+    echo 'Expected non-/usr/bin command rejection' >&2
+    exit 1
+fi
+# Fail if a real application's display, bus, home, or compositor can leak in.
+DISPLAY=:999 WAYLAND_DISPLAY=/tmp/unsafe DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/unsafe \
+    HYPRLAND_INSTANCE_SIGNATURE=unsafe XDG_RUNTIME_DIR=/tmp/unsafe \
+    "$launcher" -- /usr/bin/bash -c '
+        set -eu
+        test -z "${DISPLAY:-}${HYPRLAND_INSTANCE_SIGNATURE:-}"
+        test "$WAYLAND_DISPLAY" = hyprdeck-background
+        test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+        test "$HOME" = /home/background
+        test ! -e /dev/input
+        test ! -e /dev/dri
+        test ! -e "/home/$1"
+        test "$DBUS_SESSION_BUS_ADDRESS" != "unix:path=/tmp/unsafe"
+        grep -q "logical_width: 1280, logical_height: 720" < <(wayland-info)
+        /usr/bin/python3 -c "$2" &
+        fixture=$!
+        /usr/bin/timeout 8 /usr/bin/python3 /opt/hyprdeck/background-action.py \
+            --window "HyprDeck background test" --control "Perform named action" --action Click
+        wait "$fixture"
+    ' background "$(id -un)" '
+from gi import require_version
+require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+
+assert Gdk.Display.get_default().get_name() == "hyprdeck-background"
+button = Gtk.Button(label="Perform named action")
+window = Gtk.Window(title="HyprDeck background test")
+window.add(button)
+checks = []
+
+def verify(_button):
+    assert window.get_mapped()
+    assert window.get_frame_clock() is not None
+    checks.append("named semantic click mapped and delivered in offscreen Wayland session")
+    Gtk.main_quit()
+    return False
+
+window.show_all()
+button.connect("clicked", verify)
+GLib.timeout_add_seconds(9, Gtk.main_quit)
+Gtk.main()
+assert checks
+print(checks[0])
+'
+# Verify bounded lifecycle and propagation from the supported entry point.
+status=0
+"$launcher" -- /usr/bin/bash -c 'exit 23' || status=$?
+test "$status" -eq 23
+echo 'PASS: session isolation, native Wayland window, and application-exit propagation'

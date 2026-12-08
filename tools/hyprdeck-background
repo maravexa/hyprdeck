@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Launch a trusted Wayland application on a disposable, offscreen compositor.
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: hyprdeck-background -- /usr/bin/APP [ARG...]
+Run a trusted application without touching the active desktop or its input.
+This mode starts a separate, private KWin Wayland session, not a Plasma desktop.
+No network, real input devices, user profile, clipboard, or existing windows are shared.
+HELP
+}
+
+if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+if [[ ${1:-} != -- || $# -lt 2 ]]; then usage >&2; exit 64; fi
+shift
+if [[ $1 != /usr/bin/* || ${1#/usr/bin/} == */* || ! -x $1 || -d $1 ]]; then
+    echo "hyprdeck-background: use an executable directly under /usr/bin" >&2
+    exit 64
+fi
+for name in bwrap kwin_wayland dbus-run-session wayland-info timeout; do
+    if [[ ! -x /usr/bin/$name ]]; then
+        printf 'hyprdeck-background: required executable missing: %s\n' "$name" >&2
+        exit 69
+    fi
+done
+uid=$(id -u)
+gid=$(id -g)
+action_helper="$(dirname -- "$(readlink -f -- "$0")")/hyprdeck-background-action.py"
+if [[ ! -f "$action_helper" ]]; then
+    echo "hyprdeck-background: semantic action helper missing beside launcher" >&2
+    exit 69
+fi
+runtime="/run/user/$uid"
+# No host display, bus, input nodes, GPU device, profile, network or writable
+# host mounts. Do not replace this with env-only isolation or fall back.
+exec /usr/bin/bwrap --die-with-parent --new-session --unshare-all --clearenv \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+    --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin \
+    --ro-bind-try /etc/fonts /etc/fonts --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+    --ro-bind-try /etc/machine-id /etc/machine-id \
+    --file 3 /etc/passwd --file 4 /etc/group \
+    --ro-bind "$action_helper" /opt/hyprdeck/background-action.py \
+    --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --dir /home/background \
+    --perms 0700 --dir "$runtime" \
+    --setenv HOME /home/background --setenv XDG_RUNTIME_DIR "$runtime" \
+    --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8 \
+    --setenv WAYLAND_DISPLAY hyprdeck-background --setenv XDG_SESSION_TYPE wayland \
+    --setenv QT_QPA_PLATFORM wayland --setenv GDK_BACKEND wayland \
+    --setenv LIBGL_ALWAYS_SOFTWARE 1 --chdir /home/background \
+    /usr/bin/dbus-run-session -- /usr/bin/bash -c '
+        set -euo pipefail
+        umask 077
+        log="$XDG_RUNTIME_DIR/compositor.log"
+        /usr/bin/kwin_wayland --virtual --no-lockscreen --no-global-shortcuts \
+            --no-kactivities --socket="$WAYLAND_DISPLAY" --width=1280 --height=720 >"$log" 2>&1 &
+        compositor=$!
+        child=
+        cleanup() {
+            [[ -z "$child" ]] || kill -TERM "$child" 2>/dev/null || true
+            kill -TERM "$compositor" 2>/dev/null || true
+        }
+        trap cleanup EXIT
+        trap "exit 143" TERM
+        trap "exit 130" INT
+        for ((i=0; i<60; i++)); do
+            [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break
+            kill -0 "$compositor" 2>/dev/null || break
+            sleep 0.1
+        done
+        if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] ||
+            ! /usr/bin/timeout 3 /usr/bin/wayland-info >/dev/null 2>&1; then
+            echo "hyprdeck-background: private compositor did not become ready; nothing launched" >&2
+            cat "$log" >&2
+            exit 70
+        fi
+        "$@" &
+        child=$!
+        result=0
+        # End the session when either its application or compositor stops.
+        wait -n -p finished "$child" "$compositor" || result=$?
+        if [[ ${finished:-} == "$compositor" ]]; then
+            echo "hyprdeck-background: private compositor stopped" >&2
+            exit 70
+        fi
+        exit "$result"
+    ' background "$@" \
+    3< <(printf 'background:x:%s:%s:HyprDeck background:/home/background:/usr/bin/bash\n' "$uid" "$gid") \
+    4< <(printf 'background:x:%s:\n' "$gid")

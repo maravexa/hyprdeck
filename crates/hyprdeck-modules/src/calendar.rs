@@ -279,6 +279,7 @@ impl PanelModule for CalendarModule {
 // ── Calendar popup ─────────────────────────────────────────────────────────────
 
 const CYAN: [u8; 4] = [106, 222, 250, 255];
+const GOLD: [u8; 4] = [249, 199, 115, 255];
 const GRID: [u8; 4] = [101, 137, 168, 112];
 const DETAIL_BG: [u8; 4] = [7, 23, 44, 126];
 const EMPHASIS: [u8; 4] = [55, 138, 175, 88];
@@ -289,6 +290,7 @@ const MENU_HEIGHT: f32 = 2. * MENU_ROW + 4.;
 const TIB_ROW: f32 = 28.;
 const DETAIL_GAP: f32 = 8.;
 const DETAIL_HEIGHT: f32 = 76.;
+const EXTRA_DETAIL_LINE: f32 = 20.;
 const INSET: f32 = 6.;
 
 pub struct CalendarPopup {
@@ -315,6 +317,14 @@ enum CalendarAction {
     Select(NaiveDate),
     Collapse,
     Choose(View),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DetailTone {
+    Date,
+    Federal,
+    Discordian,
+    Note,
 }
 
 #[derive(Clone, Copy)]
@@ -465,7 +475,11 @@ impl CalendarPopup {
             left,
             tib.y + tib.height + DETAIL_GAP,
             width,
-            if self.expanded { DETAIL_HEIGHT } else { 0. },
+            if self.expanded {
+                DETAIL_HEIGHT + self.details().len().saturating_sub(3) as f32 * EXTRA_DETAIL_LINE
+            } else {
+                0.
+            },
         );
         CalendarLayout {
             period,
@@ -488,55 +502,71 @@ impl CalendarPopup {
         }
     }
 
-    fn holiday(&self, date: NaiveDate) -> bool {
-        match self.view {
-            View::Gregorian => self.federal.iter().any(|h| h.is_on(date)),
-            View::Discordian => DiscordianDate::from_gregorian(date).holiday().is_some(),
-        }
+    fn federal_on(&self, date: NaiveDate) -> Option<FederalHoliday> {
+        self.federal
+            .iter()
+            .copied()
+            .find(|holiday| holiday.is_on(date))
     }
 
-    fn details(&self) -> (String, String, String) {
+    fn details(&self) -> Vec<(DetailTone, String)> {
+        use DetailTone::{Date, Discordian, Federal, Note};
+
         let date = self.selected;
+        let dd = DiscordianDate::from_gregorian(date);
+        let federal = self.federal_on(date);
+        let holy_day = dd.holiday();
         let gregorian = date.format("%A, %B %-d, %Y").to_string();
-        match self.view {
-            View::Gregorian => {
-                if let Some(holiday) = self.federal.iter().find(|h| h.is_on(date)) {
-                    let name = if holiday.actual == date {
-                        holiday.name.to_owned()
-                    } else {
-                        format!("{} (observed)", holiday.name)
-                    };
-                    let extra = if holiday.observed == holiday.actual {
-                        "U.S. federal holiday".to_owned()
-                    } else if holiday.actual == date {
-                        format!(
-                            "Federally observed {}",
-                            holiday.observed.format("%a, %b %-d, %Y")
-                        )
-                    } else {
-                        format!(
-                            "Holiday falls on {}",
-                            holiday.actual.format("%a, %b %-d, %Y")
-                        )
-                    };
-                    (gregorian, name, extra)
-                } else {
-                    (
-                        gregorian,
-                        "No U.S. federal holiday".to_owned(),
-                        String::new(),
+        let mut lines = Vec::with_capacity(5);
+        lines.push((
+            Date,
+            if self.view == View::Gregorian {
+                gregorian.clone()
+            } else {
+                to_discordian(date)
+            },
+        ));
+        if let Some(name) = holy_day {
+            let name = if dd == DiscordianDate::StTib && self.view == View::Discordian {
+                "Leap day between Chaos 59 and 60"
+            } else {
+                name
+            };
+            lines.push((Discordian, name.to_owned()));
+        }
+        if let Some(holiday) = federal {
+            let name = if holiday.actual == date {
+                holiday.name.to_owned()
+            } else {
+                format!("{} (observed)", holiday.name)
+            };
+            lines.push((Federal, name));
+            if holiday.actual != holiday.observed {
+                let description = if holiday.actual == date {
+                    format!(
+                        "Federally observed {}",
+                        holiday.observed.format("%a, %b %-d, %Y")
                     )
-                }
-            }
-            View::Discordian => {
-                let dd = DiscordianDate::from_gregorian(date);
-                let holiday = match dd {
-                    DiscordianDate::StTib => "Leap day between Chaos 59 and 60".to_owned(),
-                    _ => dd.holiday().unwrap_or("No Discordian holy day").to_owned(),
+                } else {
+                    format!(
+                        "Holiday falls on {}",
+                        holiday.actual.format("%a, %b %-d, %Y")
+                    )
                 };
-                (to_discordian(date), holiday, gregorian)
+                lines.push((Note, description));
+            } else if self.view == View::Gregorian && holy_day.is_none() {
+                lines.push((Note, "U.S. federal holiday".to_owned()));
             }
         }
+        if federal.is_none() && holy_day.is_none() {
+            lines.push((Note, "No U.S. federal or Discordian holiday".to_owned()));
+        }
+        if self.view == View::Discordian {
+            lines.push((Note, gregorian));
+        } else if dd == DiscordianDate::StTib {
+            lines.push((Note, "Leap day between Chaos 59 and 60".to_owned()));
+        }
+        lines
     }
 
     fn hit(&self, point: Point, layout: CalendarLayout) -> Option<CalendarAction> {
@@ -824,7 +854,8 @@ impl CalendarPopup {
     ) {
         let today = date == self.today;
         let selected = date == self.selected && self.expanded;
-        let holy = self.holiday(date);
+        let holy = DiscordianDate::from_gregorian(date).holiday().is_some();
+        let federal = self.federal_on(date).is_some();
         let inset = cell.inset(2., 3., 2., 3.);
         if today || selected || self.hover == Some(CalendarAction::Select(date)) {
             render_utils::fill_rounded_rect(canvas, inset, EMPHASIS, 4.);
@@ -832,6 +863,14 @@ impl CalendarPopup {
         if holy || selected {
             let color = if holy { CYAN } else { [137, 181, 207, 188] };
             render_utils::stroke_rounded_rect(canvas, inset, color, 4., 1.);
+        }
+        if federal {
+            render_utils::fill_circle(
+                canvas,
+                Point::new(cell.x + cell.width - 8., cell.center().y),
+                2.,
+                GOLD,
+            );
         }
         let font = &theme.fonts.family;
         if today {
@@ -851,7 +890,6 @@ impl CalendarPopup {
     fn paint_details(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
         let fg = theme.colors.foreground;
         let font = &theme.fonts.family;
-        let (title, holiday, extra) = self.details();
         let box_ = l.details;
         render_utils::fill_rounded_rect(canvas, box_, DETAIL_BG, 5.);
         let color = if self.hover == Some(CalendarAction::Collapse) {
@@ -860,30 +898,22 @@ impl CalendarPopup {
             fg
         };
         draw_chevron(canvas, l.collapse().center(), 0., -1., color);
-        for (label, available, y, size, color) in [
-            (&title, box_.width - 47., 3., 13., fg),
-            (
-                &holiday,
-                box_.width - 20.,
-                26.,
-                12.,
-                if self.holiday(self.selected) {
-                    CYAN
-                } else {
-                    render_utils::dim_color(fg, 0.75)
-                },
-            ),
-            (
-                &extra,
-                box_.width - 20.,
-                48.,
-                11.,
-                render_utils::dim_color(fg, 0.72),
-            ),
-        ] {
-            if !label.is_empty() && available > 0. {
+        for (index, (tone, label)) in self.details().into_iter().enumerate() {
+            let (inset, size, color) = match tone {
+                DetailTone::Date => (47., 13., fg),
+                DetailTone::Federal => (20., 12., GOLD),
+                DetailTone::Discordian => (20., 12., CYAN),
+                DetailTone::Note => (20., 11., render_utils::dim_color(fg, 0.72)),
+            };
+            let y = if index == 0 {
+                3.
+            } else {
+                6. + index as f32 * EXTRA_DETAIL_LINE
+            };
+            let available = box_.width - inset;
+            if available > 0. {
                 let rect = Rect::new(box_.x + 10., box_.y + y, available, 25.);
-                render_utils::draw_text_ellipsis(canvas, label, rect, font, size, color);
+                render_utils::draw_text_ellipsis(canvas, &label, rect, font, size, color);
             }
         }
     }
@@ -1092,11 +1122,11 @@ mod tests {
         assert!(popup.expanded);
         assert_eq!(
             popup.details(),
-            (
-                "Friday, July 3, 2026".into(),
-                "Independence Day (observed)".into(),
-                "Holiday falls on Sat, Jul 4, 2026".into(),
-            )
+            [
+                (DetailTone::Date, "Friday, July 3, 2026".into()),
+                (DetailTone::Federal, "Independence Day (observed)".into()),
+                (DetailTone::Note, "Holiday falls on Sat, Jul 4, 2026".into()),
+            ]
         );
         let heading = initial.heading.center();
         assert!(matches!(
@@ -1144,8 +1174,8 @@ mod tests {
             PopupEventResult::Handled
         ));
         assert_eq!(popup.selected, date(2024, 2, 29));
-        assert!(popup.details().0.starts_with("St. Tib's Day"));
-        assert!(popup.details().1.contains("between Chaos 59 and 60"));
+        assert!(popup.details()[0].1.starts_with("St. Tib's Day"));
+        assert!(popup.details()[1].1.contains("between Chaos 59 and 60"));
         assert!(matches!(popup.keyboard(0xff53), PopupEventResult::Handled));
         assert_eq!(popup.selected, date(2024, 3, 1));
         assert!(popup.set_today(date(2024, 2, 29)));
@@ -1190,8 +1220,58 @@ mod tests {
             activate_at(&mut popup, nov26.center()),
             PopupEventResult::Handled
         ));
-        assert_eq!(popup.details().1, "Thanksgiving Day");
+        assert_eq!(popup.details()[1].1, "Thanksgiving Day");
         assert!(popup.expanded);
+    }
+
+    #[test]
+    fn both_views_report_coincident_holidays_and_observation_dates() {
+        let mut popup =
+            CalendarPopup::for_date(&CalendarConfig::default(), true, true, date(2024, 2, 19));
+        for view in [View::Gregorian, View::Discordian] {
+            popup.activate(CalendarAction::Choose(view));
+            let details = popup.details();
+            assert_eq!(details[1], (DetailTone::Discordian, "Chaoflux".into()));
+            assert_eq!(
+                details[2],
+                (DetailTone::Federal, "Washington's Birthday".into())
+            );
+            if view == View::Discordian {
+                assert_eq!(
+                    details[3],
+                    (DetailTone::Note, "Monday, February 19, 2024".into())
+                );
+                assert_eq!(
+                    popup.layout(bounds()).details.height,
+                    DETAIL_HEIGHT + EXTRA_DETAIL_LINE
+                );
+            }
+            popup.select(date(2027, 12, 31));
+            let details = popup.details();
+            assert_eq!(
+                details[1],
+                (DetailTone::Federal, "New Year's Day (observed)".into())
+            );
+            assert_eq!(
+                details[2],
+                (DetailTone::Note, "Holiday falls on Sat, Jan 1, 2028".into())
+            );
+            popup.select(date(2028, 1, 1));
+            assert_eq!(
+                popup.details()[2],
+                (
+                    DetailTone::Note,
+                    "Federally observed Fri, Dec 31, 2027".into()
+                )
+            );
+            popup.select(date(2024, 2, 19));
+        }
+        popup.activate(CalendarAction::Choose(View::Gregorian));
+        popup.select(date(2024, 2, 29));
+        assert_eq!(
+            popup.details()[1],
+            (DetailTone::Discordian, "St. Tib's Day".into())
+        );
     }
 
     // ── Module behaviour ──────────────────────────────────────────────────────

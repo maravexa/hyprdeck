@@ -254,10 +254,7 @@ impl Period {
     }
 
     pub(super) fn holidays(self) -> Vec<FederalHoliday> {
-        match self {
-            Self::Month(..) => federal_holidays(self.year()),
-            Self::Season(..) => Vec::new(),
-        }
+        federal_holidays(self.year())
     }
 }
 

@@ -155,6 +155,11 @@ close it. Existing `[modules.sound]`, `[modules.network]`, and
 `[modules.power]` settings carry into the drawer. Other layouts can opt in by
 replacing those top-panel modules with `quick_controls`.
 
+Only one side drawer is open at a time, even across monitors. A different
+drawer trigger replaces it; clicking the same trigger, the bar away from
+its triggers, or the desktop closes it. The first click on the desktop or
+an application dismisses the drawer, without also clicking through.
+
 ### Time Details
 
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar

@@ -32,6 +32,7 @@ use wayland_client::{
 };
 
 mod borrowed_fd;
+mod drawer_dismissal;
 mod handoff_overlay;
 mod handoff_protocol;
 mod handoff_session;
@@ -42,18 +43,21 @@ mod notifications;
 use hyprdeck_core::ipc::HyprIpc;
 use hyprdeck_core::{
     App, Edge, InputEvent, InputResult, MouseButton, NOTIFICATION_HEIGHT, Notification,
-    NotificationCenter, PopupEventResult, Rect, dispatch_action, keymod, notification_placement,
+    NotificationCenter, Point, PopupEventResult, Rect, dispatch_action, keymod,
+    notification_placement,
 };
 use hyprdeck_modules::notification_card::{render_toast, toast_icon};
 use tokio::sync::mpsc;
 
 use crate::borrowed_fd::BorrowedAsyncFd;
+use crate::drawer_dismissal::{BarStrips, DismissalSurface};
 use crate::handoff_session::Purpose;
 use crate::instance::{
     AGENT_RELOAD_TIMEOUT, AgentReload, InstanceClaim, InstanceControl, InstanceRequest,
     acknowledge_agent_reload,
 };
 use crate::notifications::NotificationCommand;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 const POPUP_LEAVE_GRACE: Duration = Duration::from_millis(300);
 
@@ -134,6 +138,8 @@ struct AppState {
     /// Popups scheduled to close after the pointer leaves their surface.
     /// A short grace period lets the pointer cross panel/popup surface seams.
     popup_close: PopupCloseTracker,
+    viewporter: Option<WpViewporter>,
+    drawer_dismissals: HashMap<String, DismissalSurface>,
     visible_handoff: Option<handoff_overlay::HandoffOverlay>,
     handoff: handoff_session::Controller,
     handoff_tx: mpsc::Sender<handoff_session::Message>,
@@ -717,6 +723,7 @@ impl AppState {
             Ok(p) => p,
             Err(e) => {
                 error!("Failed to allocate popup shm pool: {}", e);
+                self.close_all_popups();
                 return;
             }
         };
@@ -751,7 +758,7 @@ impl AppState {
                 module_id,
                 module_bounds,
             } => {
-                self.popup_close.cancel(output_name, panel_idx);
+                self.popup_close.clear();
                 for (name, output) in &mut self.app.outputs {
                     for (index, panel) in output.panels.iter_mut().enumerate() {
                         if name != output_name || index != panel_idx {
@@ -759,6 +766,9 @@ impl AppState {
                         }
                     }
                 }
+                // Map dismissal covers before rendering the drawer’s first,
+                // potentially expensive frame on the same Wayland queue.
+                self.sync_drawer_dismissals(qh);
                 self.create_popup_surface_for_panel(
                     output_name,
                     panel_idx,
@@ -768,9 +778,8 @@ impl AppState {
                 );
             }
             InputResult::ClosePopup => {
-                self.popup_close.cancel(output_name, panel_idx);
-                // PopupState::close() already dropped the LayerSurface.
-                // The connection flush in the main loop will send the destroy.
+                // Toggling off must not reveal another drawer.
+                self.close_all_popups();
                 debug!("Popup closed for panel {} on '{}'", panel_idx, output_name);
             }
             InputResult::Action(action) => {
@@ -784,6 +793,21 @@ impl AppState {
             }
             InputResult::None => {}
         }
+    }
+
+    fn dispatch_panel_press(
+        &mut self,
+        output_name: &str,
+        panel_idx: usize,
+        input: InputEvent,
+        qh: &QueueHandle<AppState>,
+    ) {
+        let result =
+            self.app.outputs.get_mut(output_name).unwrap().panels[panel_idx].handle_input(input);
+        if matches!(result, InputResult::None | InputResult::Action(_)) {
+            self.close_all_popups();
+        }
+        self.handle_input_result(result, output_name, panel_idx, qh);
     }
 
     /// Find the (output_name, panel_index) pair that owns the given `wl_surface`.
@@ -820,8 +844,47 @@ impl AppState {
         None
     }
 
+    /// Sync outside-click surfaces only while one side drawer is mapped.
+    fn sync_drawer_dismissals(&mut self, qh: &QueueHandle<AppState>) {
+        let drawer_requested = self.app.outputs.values().any(|output| {
+            output
+                .panels
+                .iter()
+                .any(|panel| panel.popup.is_open() && uses_sidebar(&panel.popup))
+        });
+        if !drawer_requested {
+            self.drawer_dismissals.clear();
+            return;
+        }
+        let Some(viewporter) = &self.viewporter else {
+            return;
+        };
+        self.drawer_dismissals
+            .retain(|name, _| self.wl_outputs.contains_key(name));
+        for (name, output) in &self.wl_outputs {
+            let strips = self
+                .app
+                .outputs
+                .get(name)
+                .map_or_else(BarStrips::default, |o| BarStrips::for_panels(&o.panels));
+            let result = if let Some(surface) = self.drawer_dismissals.get_mut(name) {
+                surface.set_strips(&self.compositor_state, strips)
+            } else {
+                DismissalSurface::new(self, qh, output, viewporter, strips).map(|surface| {
+                    self.drawer_dismissals.insert(name.clone(), surface);
+                })
+            };
+            if let Err(error) = result {
+                warn!(%name, %error, "could not protect drawer click-away; closing drawer");
+                self.close_all_popups();
+                break;
+            }
+        }
+    }
+
     /// Close every open popup across all outputs and panels.
     fn close_all_popups(&mut self) {
+        self.drawer_dismissals.clear();
         self.popup_close.clear();
         for output in self.app.outputs.values_mut() {
             for panel in &mut output.panels {
@@ -1312,6 +1375,15 @@ impl PointerHandler for AppState {
 
                 PointerEventKind::Press { button, .. } => {
                     let id = event.surface.id();
+                    if self
+                        .drawer_dismissals
+                        .values()
+                        .any(|surface| surface.matches(&id))
+                    {
+                        debug!("outside pointer press dismissed side drawer");
+                        self.close_all_popups();
+                        continue;
+                    }
                     if let Some(offer) = self
                         .handoff
                         .offer
@@ -1358,26 +1430,60 @@ impl PointerHandler for AppState {
                                 y: event.position.1 as f32,
                                 button: mb,
                             };
-                            let result = {
-                                let output = self.app.outputs.get_mut(&output_name).unwrap();
-                                output.panels[panel_idx].handle_input(input)
-                            };
-                            // Close any popup that wasn't toggled by this click.
-                            if matches!(result, InputResult::None | InputResult::Action(_)) {
-                                self.close_all_popups();
-                            }
-                            self.handle_input_result(result, &output_name, panel_idx, qh);
+                            self.dispatch_panel_press(&output_name, panel_idx, input, qh);
                         } else if let Some((output_name, panel_idx)) =
                             self.find_popup_owner(&event.surface)
                         {
-                            let input = InputEvent::MousePress {
-                                x: event.position.0 as f32,
-                                y: event.position.1 as f32,
-                                button: mb,
-                            };
-                            self.dispatch_popup_event(&output_name, panel_idx, input);
+                            let (x, y) = (event.position.0 as f32, event.position.1 as f32);
+                            let panel = &self.app.outputs[&output_name].panels[panel_idx];
+                            let drawer_bounds = Rect::new(
+                                0.,
+                                0.,
+                                panel.popup.width as f32,
+                                panel.popup.height as f32,
+                            );
+                            if uses_sidebar(&panel.popup)
+                                && !drawer_bounds.contains(Point::new(x, y))
+                            {
+                                // Hyprland can transiently send a click to a newly
+                                // focused drawer with coordinates outside its
+                                // surface. Recover the bar press if this is its
+                                // own top bar; otherwise this is a dismissal.
+                                let bar_x =
+                                    x + panel.surface_width.saturating_sub(panel.popup.width)
+                                        as f32;
+                                let bar_y = y + panel.surface_height as f32;
+                                let bar = Rect::new(
+                                    0.,
+                                    0.,
+                                    panel.surface_width as f32,
+                                    panel.surface_height as f32,
+                                );
+                                if panel.edge == Edge::Top && bar.contains(Point::new(bar_x, bar_y))
+                                {
+                                    self.dispatch_panel_press(
+                                        &output_name,
+                                        panel_idx,
+                                        InputEvent::MousePress {
+                                            x: bar_x,
+                                            y: bar_y,
+                                            button: mb,
+                                        },
+                                        qh,
+                                    );
+                                } else {
+                                    self.close_all_popups();
+                                }
+                            } else {
+                                self.dispatch_popup_event(
+                                    &output_name,
+                                    panel_idx,
+                                    InputEvent::MousePress { x, y, button: mb },
+                                );
+                            }
                         } else {
-                            // Click landed on the desktop or an unrelated surface.
+                            // This can only be another surface owned by this client;
+                            // desktop/application clicks go via the dismissal cover.
                             self.close_all_popups();
                             warn!(
                                 "POINTER Press: surface {:?} not matched to any panel",
@@ -1568,6 +1674,7 @@ impl OutputHandler for AppState {
     ) {
         self.stop_visible_handoff();
         self.wl_outputs.retain(|_, v| v != &output);
+        self.close_all_popups();
     }
 }
 
@@ -1575,6 +1682,14 @@ impl LayerShellHandler for AppState {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         let surface_id = layer.wl_surface().id();
         info!("Layer surface closed ({:?})", surface_id);
+        if self
+            .drawer_dismissals
+            .values()
+            .any(|surface| surface.matches(&surface_id))
+        {
+            self.close_all_popups();
+            return;
+        }
         if self.handoff.pending_surface(&surface_id) {
             self.stop_visible_handoff();
             return;
@@ -1644,6 +1759,18 @@ impl LayerShellHandler for AppState {
             "Layer configure event for surface {:?}, size {:?}",
             surface_id, configure.new_size
         );
+
+        if let Some(cover) = self
+            .drawer_dismissals
+            .values_mut()
+            .find(|surface| surface.matches(&surface_id))
+        {
+            if let Err(error) = cover.configure(&self.compositor_state, configure.new_size) {
+                warn!(%error, "could not configure drawer dismissal; closing drawer");
+                self.close_all_popups();
+            }
+            return;
+        }
 
         if let Some(offer) = self
             .handoff
@@ -1967,6 +2094,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let output_state = SctkOutputState::new(&globals, &qh);
     let shm = Shm::bind(&globals, &qh)?;
     let layer_shell = LayerShell::bind(&globals, &qh)?;
+    let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+    if viewporter.is_none() {
+        warn!("compositor does not support external side-drawer click dismissal");
+    }
     let registry_state = RegistryState::new(&globals);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -1992,6 +2123,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         notification_surfaces: HashMap::new(),
         notification_output: None,
         popup_close: PopupCloseTracker::default(),
+        viewporter,
+        drawer_dismissals: HashMap::new(),
         visible_handoff: None,
         handoff: handoff_session::Controller::default(),
         handoff_tx,
@@ -2228,7 +2361,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             writer.update(&app_state.notification_history);
         }
 
-        // After any event, render dirty panels and flush submissions.
+        // After any event, reconcile the covering surfaces with the actual
+        // drawer lifetime, then render dirty panels and flush submissions.
+        app_state.sync_drawer_dismissals(&qh);
         app_state.app.render_dirty();
         event_queue.flush()?;
 

@@ -54,7 +54,7 @@ BUTTON_ROLES = {
     130: "switch",
 }
 BUTTON_ACTIONS = frozenset(("click", "press", "activate", "toggle"))
-MENU_ACTIONS = BUTTON_ACTIONS | {"popup", "show menu"}
+MENU_ACTIONS = BUTTON_ACTIONS | {"popup", "show menu", "showmenu"}
 # Some bridges also surface protected input hints as accessibility attributes.
 PRIVATE_HINTS = ("password", "one-time", "one_time", "credit-card", "cc-", "otp", "pin-code")
 
@@ -293,7 +293,9 @@ class Session:
         # GetActions may return localized labels (GTK4 does) or omit
         # disabled actions, shifting indexes. Use the indexed canonical name
         # reported for the exact DoAction index instead.
-        allowed = MENU_ACTIONS if role in (33, 129) else BUTTON_ACTIONS
+        # Qt marks a menubar submenu as MenuItem and exposes ShowMenu;
+        # this still addresses the specific existing control, never a window.
+        allowed = MENU_ACTIONS if role in (33, 35, 129) else BUTTON_ACTIONS
         named = []
         for i in range(count):
             name = self.invoke(ref, ACTION, "GetName", "(i)", (i,)).casefold()

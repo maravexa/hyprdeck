@@ -324,9 +324,22 @@ async fn focus_sender_window(
     // Hyprland focuswindow follows the window onto its workspace and display.
     // Using one native dispatch avoids input and separate workspace races.
     let payload = format!("/dispatch focuswindow address:0x{address}");
-    hyprctl(socket, &payload)
-        .await
-        .is_ok_and(|reply| reply.trim() == "ok")
+    match hyprctl(socket, &payload).await {
+        Ok(reply) if reply.trim() == "ok" => true,
+        Ok(reply) if reply.starts_with("error:") && reply.contains("dispatch in lua") => {
+            // Lua-configured Hyprland interprets dispatch arguments as Lua.
+            // Only the validated compositor hexadecimal address is interpolated.
+            let payload =
+                format!(r#"/eval hl.dispatch(hl.dsp.focus({{window = "address:0x{address}"}}))"#);
+            if !owners.lock().await.owns(target) {
+                return false;
+            }
+            hyprctl(socket, &payload)
+                .await
+                .is_ok_and(|reply| reply.trim() == "ok")
+        }
+        _ => false,
+    }
 }
 
 async fn activate(
@@ -525,14 +538,21 @@ mod tests {
                 r#"[{{"address":"0xabc","pid":{},"mapped":true,"hidden":false,"workspace":{{"id":8}}}}]"#,
                 std::process::id()
             );
+            let mut dispatches = 0;
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = String::new();
                 stream.read_to_string(&mut request).await.unwrap();
                 let reply = if request == "j/clients" {
                     &clients
                 } else {
+                    let compatibility_case = request.starts_with("/dispatch") && dispatches == 1;
+                    dispatches += 1;
                     focus_tx.send(request).unwrap();
-                    "ok"
+                    if compatibility_case {
+                        "error: dispatch in lua"
+                    } else {
+                        "ok"
+                    }
                 };
                 stream.write_all(reply.as_bytes()).await.unwrap();
             }
@@ -595,6 +615,10 @@ mod tests {
         assert_eq!(
             focus_rx.try_recv().unwrap(),
             "/dispatch focuswindow address:0xabc"
+        );
+        assert_eq!(
+            focus_rx.try_recv().unwrap(),
+            r#"/eval hl.dispatch(hl.dsp.focus({window = "address:0xabc"}))"#
         );
         let message = timeout(Duration::from_secs(2), signals_a.next())
             .await

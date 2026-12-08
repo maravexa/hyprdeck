@@ -119,13 +119,16 @@ def main():
                     except ValueError:
                         population = 0
                     primary, aliases = city_aliases(rec)
+                    region_keys = {name_key(zone) for zone in (region, display_region, ascii_region)} - {''}
                     if tz:
-                        per_region[country, region].add(tz)
+                        for zone in region_keys:
+                            per_region[country, zone].add(tz)
                         per_country[country].add(tz)
                     for alias in primary | aliases:
                         key = name_key(alias)
                         if tz:
-                            per_place[country, region, key].add(tz)
+                            for zone in region_keys:
+                                per_place[country, zone, key].add(tz)
                         emit('city', key, 999999999 - population, label, coords, tz)
                     for alias in primary:
                         for q in {country, display_region, ascii_region, region if country in ('US','CA','AU') else ''} - {''}:
@@ -144,8 +147,12 @@ def main():
                             continue
                         # Do not guess across a region whose sampled cities disagree
                         # about time zone. A postal center is a place, not an address.
-                        tz = (uniform(per_place.get((country, region, name_key(place)), ())) or
-                              uniform(per_region.get((country, region), ())) or
+                        region_keys = {name_key(zone) for zone in (region, admin)} - {''}
+                        place_zones = {tz for z in region_keys
+                                       for tz in per_place.get((country, z, name_key(place)), ())}
+                        region_zones = {tz for z in region_keys for tz in per_region.get((country, z), ())}
+                        tz = (uniform(place_zones) if place_zones else
+                              uniform(region_zones) if region_zones else
                               uniform(per_country.get(country, ())))
                         accuracy = int(rec[11]) if rec[11].isdigit() else 0
                         label = label_for(f'{clean(full)} · {clean(place)}', admin, country)

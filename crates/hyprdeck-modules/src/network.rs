@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tiny_skia::{LineCap, Paint, PathBuilder, Stroke, Transform};
+use tiny_skia::{LineCap, Paint, PathBuilder, Stroke};
 
 use hyprdeck_core::{
     ConfigField, ConfigFieldType, DisplayMode, EventResult, InputEvent, ModuleConfigSchema,
@@ -414,7 +414,13 @@ fn draw_wifi_arc(
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
-    canvas.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    canvas.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        hyprdeck_core::popup::raster_transform(),
+        None,
+    );
 }
 
 /// Draw concentric arc segments representing WiFi signal strength.

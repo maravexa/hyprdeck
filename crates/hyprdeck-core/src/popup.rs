@@ -71,7 +71,7 @@ pub const DEFAULT_POPUP_SCALE: f32 = 2.0;
 
 // The existing Pixmap rendering contract uses shared drawing primitives. Keep
 // their transform scoped to this draw call (including unwinding), not to an output
-// or global setting: panel rendering on the same thread remains at its own scale.
+// or global setting.
 thread_local! { static DRAW_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) }; }
 
 pub fn raster_scale() -> f32 {
@@ -87,7 +87,7 @@ pub fn raster_rect(r: Rect) -> Rect {
     Rect::new(r.x * k, r.y * k, r.width * k, r.height * k)
 }
 
-fn with_scale<T>(k: f32, draw: impl FnOnce() -> T) -> T {
+pub(crate) fn with_scale<T>(k: f32, draw: impl FnOnce() -> T) -> T {
     struct Restore(f32);
     impl Drop for Restore {
         fn drop(&mut self) {

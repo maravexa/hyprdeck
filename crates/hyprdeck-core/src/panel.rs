@@ -34,6 +34,7 @@ pub struct Panel {
     pub last_layout: Option<LayoutResult>,
     /// Rendering surface.
     pub canvas: Canvas,
+    buffer_scale: u32,
     /// Auto-hide state machine for this panel.
     pub auto_hide: AutoHideState,
     /// Fully-resolved visual style (theme defaults + user overrides).
@@ -153,6 +154,7 @@ impl Panel {
             layout,
             last_layout: None,
             canvas: Canvas::new(surface_width, surface_height),
+            buffer_scale: 1,
             auto_hide: AutoHideState::from_mode(auto_hide_mode),
             style,
             theme_ctx,
@@ -461,6 +463,23 @@ impl Panel {
 
     // ── Layout & Render ───────────────────────────────────
 
+    /// Compositor and layout dimensions are logical; only the SHM canvas uses device pixels.
+    pub fn resize_logical(&mut self, width: u32, height: u32) {
+        self.surface_width = width;
+        self.surface_height = height;
+        self.canvas
+            .resize(width * self.buffer_scale, height * self.buffer_scale);
+        self.dirty = true;
+    }
+
+    pub fn set_buffer_scale(&mut self, scale: i32) {
+        let scale = scale.max(1) as u32;
+        if self.buffer_scale != scale {
+            self.buffer_scale = scale;
+            self.resize_logical(self.surface_width, self.surface_height);
+        }
+    }
+
     /// Run layout and render if dirty. Returns true if a frame was produced.
     pub fn frame(&mut self, display: &DisplayGeometry) -> bool {
         if self.layer_surface.is_some() && !self.surface_configured {
@@ -488,20 +507,21 @@ impl Panel {
         let needed_width = (layout.total_size.width.ceil() as u32).max(1);
         let needed_height = (layout.total_size.height.ceil() as u32).max(1);
         if needed_width != self.surface_width || needed_height != self.surface_height {
-            self.surface_width = needed_width;
-            self.surface_height = needed_height;
-            self.canvas.resize(needed_width, needed_height);
+            self.resize_logical(needed_width, needed_height);
+            self.dirty = false;
             self.needs_resize = true;
         }
 
         // Render
-        crate::render::render_panel(
-            &mut self.canvas,
-            &layout,
-            &self.modules,
-            &self.style,
-            &self.theme_ctx,
-        );
+        crate::popup::with_scale(self.buffer_scale as f32, || {
+            crate::render::render_panel(
+                &mut self.canvas,
+                &layout,
+                &self.modules,
+                &self.style,
+                &self.theme_ctx,
+            );
+        });
 
         // Apply auto-hide offset
         if !matches!(self.auto_hide.mode, AutoHideMode::Disabled) {
@@ -543,8 +563,8 @@ impl Panel {
             return;
         }
 
-        let w = self.surface_width;
-        let h = self.surface_height;
+        let w = self.surface_width * self.buffer_scale;
+        let h = self.surface_height * self.buffer_scale;
 
         // ── Phase 1: allocate a buffer slot and fill it ───────────────────
         //
@@ -586,6 +606,7 @@ impl Panel {
         let layer = self.layer_surface.as_ref().unwrap();
         let wl_surface = layer.wl_surface();
 
+        wl_surface.set_buffer_scale(self.buffer_scale as i32);
         // `attach_to` marks the slot active until the compositor releases it.
         if let Err(e) = buffer.attach_to(wl_surface) {
             tracing::error!("Failed to attach buffer to surface: {:?}", e);
@@ -1031,6 +1052,20 @@ mod tests {
         ];
         panel.set_modules(modules);
         panel
+    }
+
+    #[test]
+    fn panel_resize_preserves_logical_dimensions_and_rebuilds_device_canvas() {
+        let mut panel = test_panel();
+        for k in [1, 2, 1] {
+            panel.set_buffer_scale(k);
+            panel.resize_logical(360, 34);
+            assert_eq!((panel.surface_width, panel.surface_height), (360, 34));
+            assert_eq!(
+                (panel.canvas.width(), panel.canvas.height()),
+                (360 * k as u32, 34 * k as u32)
+            );
+        }
     }
 
     #[test]

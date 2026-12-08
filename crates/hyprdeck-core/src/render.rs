@@ -95,7 +95,7 @@ impl Canvas {
         paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
         paint.anti_alias = false;
         self.pixmap
-            .fill_rect(skia_rect, &paint, Transform::identity(), None);
+            .fill_rect(skia_rect, &paint, crate::popup::raster_transform(), None);
     }
 
     /// Fill a rounded rectangle with a solid color.
@@ -114,7 +114,7 @@ impl Canvas {
             &path,
             &paint,
             FillRule::Winding,
-            Transform::identity(),
+            crate::popup::raster_transform(),
             None,
         );
     }
@@ -162,7 +162,7 @@ impl Canvas {
             tiny_skia::Point::from_xy(rect.x, rect.y + rect.height),
             stops,
             tiny_skia::SpreadMode::Pad,
-            Transform::identity(),
+            crate::popup::raster_transform(),
         ) else {
             return;
         };
@@ -176,7 +176,7 @@ impl Canvas {
             &path,
             &paint,
             FillRule::Winding,
-            Transform::identity(),
+            crate::popup::raster_transform(),
             None,
         );
     }
@@ -199,8 +199,13 @@ impl Canvas {
             line_cap: LineCap::Round,
             ..Stroke::default()
         };
-        self.pixmap
-            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        self.pixmap.stroke_path(
+            &path,
+            &paint,
+            &stroke,
+            crate::popup::raster_transform(),
+            None,
+        );
     }
 
     /// Draw a filled circle.
@@ -215,7 +220,7 @@ impl Canvas {
             &path,
             &paint,
             FillRule::Winding,
-            Transform::identity(),
+            crate::popup::raster_transform(),
             None,
         );
     }
@@ -256,7 +261,7 @@ impl Canvas {
                 &path,
                 &paint,
                 FillRule::Winding,
-                Transform::identity(),
+                crate::popup::raster_transform(),
                 None,
             );
         }
@@ -279,23 +284,18 @@ impl Canvas {
             return;
         };
 
+        let dest = crate::popup::raster_rect(dest);
         let scale_x = dest.width / w as f32;
         let scale_y = dest.height / h as f32;
-        let transform = Transform::from_scale(scale_x, scale_y);
+        let transform = Transform::from_scale(scale_x, scale_y).post_translate(dest.x, dest.y);
 
         let paint = PixmapPaint {
             opacity: opacity.clamp(0.0, 1.0),
             ..PixmapPaint::default()
         };
 
-        self.pixmap.draw_pixmap(
-            dest.x as i32,
-            dest.y as i32,
-            src_pixmap.as_ref(),
-            &paint,
-            transform,
-            None,
-        );
+        self.pixmap
+            .draw_pixmap(0, 0, src_pixmap.as_ref(), &paint, transform, None);
     }
 
     /// Draw a pre-rendered tiny_skia Pixmap at a position.
@@ -305,7 +305,7 @@ impl Canvas {
             y,
             pixmap.as_ref(),
             &PixmapPaint::default(),
-            Transform::identity(),
+            crate::popup::raster_transform(),
             None,
         );
     }
@@ -493,6 +493,8 @@ impl Canvas {
         color: Color,
         align: TextAlign,
     ) -> f32 {
+        let rect = crate::popup::raster_rect(rect);
+        let font_size = font_size * crate::popup::raster_scale();
         let line_height = (font_size * 1.2).ceil();
         let metrics = cosmic_text::Metrics::new(font_size, line_height);
         let mut buffer = cosmic_text::Buffer::new(&mut self.font_system, metrics);
@@ -636,7 +638,7 @@ impl Canvas {
             }
         }
 
-        text_width
+        text_width / crate::popup::raster_scale()
     }
 }
 

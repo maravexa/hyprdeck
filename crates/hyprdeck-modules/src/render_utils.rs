@@ -7,7 +7,9 @@
 use hyprdeck_core::popup::{raster_rect, raster_scale, raster_transform};
 use std::cell::RefCell;
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
+use cosmic_text::{
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
+};
 use hyprdeck_core::{Color, Point, Rect, ThemeContext};
 use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, PixmapPaint, Stroke, Transform};
 
@@ -171,10 +173,12 @@ pub fn draw_image(pixmap: &mut Pixmap, image: &image::RgbaImage, dest: Rect, opa
         data[idx + 2] = (b as f32 * af + 0.5) as u8;
         data[idx + 3] = a;
     }
+    let dest = raster_rect(dest);
     let sx = dest.width / w as f32;
     let sy = dest.height / h as f32;
     let paint = PixmapPaint {
         opacity: opacity.clamp(0.0, 1.0),
+        quality: tiny_skia::FilterQuality::Bicubic,
         ..Default::default()
     };
     // tiny-skia transforms the draw_pixmap origin as well as the image.
@@ -209,6 +213,7 @@ pub fn draw_text(
             font_size,
             color,
             TextAlign::Left,
+            Weight::NORMAL,
             fs,
             sc,
         )
@@ -233,6 +238,32 @@ pub fn draw_text_centered(
             font_size,
             color,
             TextAlign::Center,
+            Weight::NORMAL,
+            fs,
+            sc,
+        )
+    })
+}
+
+/// Draw centered text with the font's bold weight, not a larger point size.
+pub fn draw_text_centered_bold(
+    pixmap: &mut Pixmap,
+    text: &str,
+    rect: Rect,
+    font_family: &str,
+    font_size: f32,
+    color: Color,
+) -> f32 {
+    with_font(|fs, sc| {
+        draw_text_impl(
+            pixmap,
+            text,
+            rect,
+            font_family,
+            font_size,
+            color,
+            TextAlign::Center,
+            Weight::BOLD,
             fs,
             sc,
         )
@@ -272,12 +303,28 @@ pub fn draw_text_ellipsis(
 
 /// Measure a single line with the same font shaping as the bar renderer.
 pub fn measure_text_line(text: &str, font_family: &str, font_size: f32) -> f32 {
+    measure_text_line_weighted(text, font_family, font_size, Weight::NORMAL)
+}
+
+/// Measure a single line using the same bold weight as the centered renderer.
+pub fn measure_text_line_bold(text: &str, font_family: &str, font_size: f32) -> f32 {
+    measure_text_line_weighted(text, font_family, font_size, Weight::BOLD)
+}
+
+fn measure_text_line_weighted(
+    text: &str,
+    font_family: &str,
+    font_size: f32,
+    weight: Weight,
+) -> f32 {
     with_font(|fs, _| {
         let line_height = (font_size * 1.2).ceil();
         let mut buffer = Buffer::new(fs, Metrics::new(font_size, line_height));
         buffer.set_text(
             text,
-            &Attrs::new().family(Family::Name(font_family)),
+            &Attrs::new()
+                .family(Family::Name(font_family))
+                .weight(weight),
             Shaping::Advanced,
             None,
         );
@@ -581,6 +628,7 @@ fn draw_text_impl(
     font_size: f32,
     color: Color,
     align: TextAlign,
+    weight: Weight,
     fs: &mut FontSystem,
     sc: &mut SwashCache,
 ) -> f32 {
@@ -590,7 +638,9 @@ fn draw_text_impl(
     let metrics = Metrics::new(font_size, line_height);
     let mut buf = Buffer::new(fs, metrics);
     buf.set_size(Some(rect.width), Some(rect.height));
-    let attrs = Attrs::new().family(Family::Name(font_family));
+    let attrs = Attrs::new()
+        .family(Family::Name(font_family))
+        .weight(weight);
     buf.set_text(text, &attrs, Shaping::Advanced, None);
     buf.shape_until_scroll(fs, false);
 

@@ -810,6 +810,11 @@ impl AppState {
         // while also borrowing other fields.
         let wl_output = self.wl_outputs.get(name).cloned();
 
+        let scale = wl_output
+            .as_ref()
+            .and_then(|out| self.output_state.info(out))
+            .map_or(1, |info| info.scale_factor.max(1));
+
         let panel_info: Vec<(usize, Edge, u32, u32)> = output
             .panels
             .iter()
@@ -871,7 +876,7 @@ impl AppState {
             info!("Created layer surface for {} edge {:?}", name, edge);
             debug!("Initial empty commit for surface");
 
-            let pool_size = ((w * h * 4) as usize).max(4096);
+            let pool_size = (w as usize * h as usize * (scale as usize).pow(2) * 4).max(4096);
             let pool = SlotPool::new(pool_size, &self.shm).expect("Failed to allocate shm pool");
 
             new_surfaces.push((layer, pool));
@@ -880,6 +885,7 @@ impl AppState {
         // Attach the new surfaces to their panels.
         let output = self.app.outputs.get_mut(name).unwrap();
         for ((idx, _, _, _), (layer, pool)) in panel_info.iter().zip(new_surfaces) {
+            output.panels[*idx].set_buffer_scale(scale);
             output.panels[*idx].layer_surface = Some(layer);
             output.panels[*idx].surface_configured = false;
             output.panels[*idx].pool = Some(pool);
@@ -1297,6 +1303,10 @@ impl CompositorHandler for AppState {
             let panel = &mut output.panels[idx];
             panel.popup.set_buffer_scale(new_factor);
             panel.popup.frame(&panel.theme_ctx);
+        } else if let Some((output, idx)) = self.find_panel_for_surface(surface)
+            && let Some(output) = self.app.outputs.get_mut(&output)
+        {
+            output.panels[idx].set_buffer_scale(new_factor);
         }
     }
 
@@ -1566,19 +1576,7 @@ impl LayerShellHandler for AppState {
         info!("Configure: {}x{}", w, h);
 
         if w != panel.surface_width || h != panel.surface_height {
-            panel.surface_width = w;
-            panel.surface_height = h;
-            panel.canvas.resize(w, h);
-
-            // Grow the SHM pool if needed.
-            if let Some(pool) = &mut panel.pool {
-                let needed = (w * h * 4) as usize;
-                if needed > pool.len()
-                    && let Err(e) = pool.resize(needed)
-                {
-                    error!("Failed to resize shm pool: {}", e);
-                }
-            }
+            panel.resize_logical(w, h);
         }
 
         panel.dirty = true;

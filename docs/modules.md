@@ -61,6 +61,6 @@ keep it app-only. The `icons` style shows centered icons without labels.
 
 ## Popup rendering
 
-Dropdowns use logical coordinates for layout and hit testing. The shared renderer draws text
+Panels and dropdowns use logical coordinates for layout and hit testing. The shared renderer draws text
 and geometry directly at the popup zoom and the output's integer Wayland buffer scale; moving
 between differently scaled outputs does not change the logical dimensions of a dropdown.

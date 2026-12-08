@@ -70,9 +70,10 @@ between differently scaled outputs does not change the logical dimensions of a d
 
 Luna (Moon) and Sol (Sun) share the Time Details drawer. Each uses a simple
 horizon dial and an elevation chart for the computer's local day, with rise
-and set marked in local time. The compact cards keep current elevation and
-horizon status visible. Expand a card for compass bearing and details about
-the estimates. The Sun card includes daylight information. UV is not inferred
+and set marked in local time. Each header shows the observer location and
+signed elevation. The markers use the current Moon phase or a Sun star.
+Click anywhere on a card to toggle its bearing and visibility notes.
+The bottom summarizes lunar illumination or daylight duration and solar noon. UV is not inferred
 from elevation: it requires a separate weather data source.
 
 Rochester, NY is the default observer location. To change it for both cards,

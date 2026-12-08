@@ -27,6 +27,8 @@ This index is the navigation point for maintained project documentation. Source 
 - [Known limitations](known-limitations.md)
 - [HyprCube integration](integrations/hyprcube.md)
 - [Private view-only preview](integrations/workspace-view.md)
+- [Agent handoff integration](integrations/agent-handoff.md)
+- [Background workspace](integrations/background-workspace.md)
 
 ## Decisions
 

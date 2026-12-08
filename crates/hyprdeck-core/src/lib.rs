@@ -3,6 +3,7 @@ pub mod app;
 pub mod autohide;
 pub mod config;
 pub mod geometry;
+pub mod handoff;
 pub mod ipc;
 pub mod layout;
 pub mod module;

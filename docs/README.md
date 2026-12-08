@@ -26,6 +26,7 @@ This index is the navigation point for maintained project documentation. Source 
 - [Themes](themes.md)
 - [Known limitations](known-limitations.md)
 - [HyprCube integration](integrations/hyprcube.md)
+- [Private view-only preview](integrations/workspace-view.md)
 
 ## Decisions
 

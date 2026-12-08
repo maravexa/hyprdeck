@@ -8,10 +8,10 @@ output in the active Hyprland compositor would still share its input seat.
 
 ## Run
 
-From the HyprDeck checkout:
+Run the real GTK fixture from the HyprDeck checkout:
 
 ```sh
-tools/hyprdeck-background -- /usr/bin/zenity --info --text="Offscreen" --timeout=3
+tools/test-hyprdeck-background
 ```
 
 Or install just the launcher and its companion, without a desktop restart:

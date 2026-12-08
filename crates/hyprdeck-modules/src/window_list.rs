@@ -14,6 +14,9 @@ use hyprdeck_core::{
 
 use crate::{icon_utils, render_utils};
 
+// The widest logical icon is 24 px. Cache enough source detail for a native 4× buffer.
+const ICON_SOURCE_PX: u16 = 96;
+
 // ── Config ────────────────────────────────────────────────────────────────────
 
 /// Button rendering style.
@@ -44,8 +47,8 @@ pub struct WindowListConfig {
     /// Minimum button width in logical pixels.
     #[serde(default = "default_min_width")]
     pub min_button_width: f32,
-    /// Show the current window/tab title as a secondary label.
-    #[serde(default = "default_true")]
+    /// Opt in to the current window/tab title as a secondary label.
+    #[serde(default)]
     pub show_window_title: bool,
 }
 
@@ -56,7 +59,7 @@ impl Default for WindowListConfig {
             current_workspace_only: default_true(),
             max_button_width: default_max_width(),
             min_button_width: default_min_width(),
-            show_window_title: default_true(),
+            show_window_title: false,
         }
     }
 }
@@ -351,13 +354,12 @@ impl PanelModule for WindowListModule {
         }
 
         // Rebuild the button list, preserving already-loaded icons.
-        let icon_size: u16 = 24;
         let mut new_buttons: Vec<WindowButton> = Vec::with_capacity(new_windows.len());
         for win in new_windows {
             // Re-use app metadata and the icon for title and focus changes.
             let previous = self.buttons.iter().find(|b| b.info.class == win.class);
             let icon = previous.map_or_else(
-                || icon_utils::load_window_icon(&win.class, icon_size),
+                || icon_utils::load_window_icon(&win.class, ICON_SOURCE_PX),
                 |b| b.icon.clone(),
             );
             let application =
@@ -509,7 +511,7 @@ impl PanelModule for WindowListModule {
                     key: "show_window_title".to_owned(),
                     label: "Show window titles".to_owned(),
                     description: "Show a short window or tab title next to the application name when space permits.".to_owned(),
-                    field_type: ConfigFieldType::Boolean { default: true },
+                    field_type: ConfigFieldType::Boolean { default: false },
                 },
                 ConfigField {
                     key: "max_button_width".to_owned(),
@@ -541,6 +543,37 @@ mod tests {
             is_fullscreen: false,
             is_urgent: false,
         }
+    }
+
+    #[test]
+    fn app_only_is_default_and_window_titles_remain_opt_in() {
+        let defaults: WindowListConfig = toml::from_str("").unwrap();
+        let opt_in: WindowListConfig = toml::from_str("show_window_title = true").unwrap();
+        assert!(!defaults.show_window_title);
+        assert!(!WindowListConfig::default().show_window_title);
+        assert!(opt_in.show_window_title);
+        let state = HyprState {
+            active_workspace: 1,
+            windows: vec![win(1, "0x1", "Example project", "example", true)],
+            ..Default::default()
+        };
+        let ctx = UpdateContext {
+            now: chrono::Local::now(),
+            hypr_state: &state,
+            output_name: "",
+        };
+        let mut app_only = WindowListModule::new(defaults);
+        let mut with_title = WindowListModule::new(opt_in);
+        assert!(app_only.update(&ctx) && with_title.update(&ctx));
+        assert_eq!(app_only.buttons[0].secondary, None);
+        assert_eq!(
+            app_only.buttons[0].application,
+            with_title.buttons[0].application
+        );
+        assert_eq!(
+            with_title.buttons[0].secondary.as_deref(),
+            Some("Example project")
+        );
     }
 
     #[test]
@@ -687,9 +720,21 @@ mod tests {
             image::Rgba([255, 0, 0, 255]),
         )];
         if let Ok(class) = std::env::var("HYPRDECK_TASKBAR_REAL_ICON") {
-            images.push(
-                icon_utils::load_window_icon(&class, 24).expect("desktop icon for requested app"),
-            );
+            images.push({
+                let icon = icon_utils::load_window_icon(&class, ICON_SOURCE_PX)
+                    .expect("desktop icon for requested app");
+                assert!(
+                    icon.width().min(icon.height()) >= 48,
+                    "insufficient actual source resolution: {:?}",
+                    icon.dimensions()
+                );
+                eprintln!(
+                    "installed icon source: {class} {}×{}",
+                    icon.width(),
+                    icon.height()
+                );
+                icon
+            });
         }
         for (index, icon) in images.into_iter().enumerate() {
             let mut taskbar = WindowListModule::new(WindowListConfig::default());
@@ -784,13 +829,13 @@ mod tests {
                 info: win(1, "0x1", "", "firefox", true),
                 application: "Firefox".into(),
                 secondary: Some("Project notes and a long tab title".into()),
-                icon: icon_utils::load_window_icon("firefox", 24),
+                icon: icon_utils::load_window_icon("firefox", ICON_SOURCE_PX),
             },
             WindowButton {
                 info: win(1, "0x2", "", "org.kde.konsole", false),
                 application: "Konsole".into(),
                 secondary: None,
-                icon: icon_utils::load_window_icon("org.kde.konsole", 24),
+                icon: icon_utils::load_window_icon("org.kde.konsole", ICON_SOURCE_PX),
             },
         ];
         let mut pixmap = Pixmap::new(416, 34).unwrap();

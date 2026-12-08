@@ -54,10 +54,11 @@ For a new module, test configuration deserialization/defaults, its event behavio
 
 ## Window list labels
 
-In labeled styles, a task button shows the application name first. The current
-window or tab title appears as short inline detail when room allows. Duplicate
-titles are hidden. Set `[modules.window_list]` with `show_window_title = false` to
-keep it app-only. The `icons` style shows centered icons without labels.
+In labeled styles, a task button shows only the application name by default.
+Set `show_window_title = true` under `[modules.window_list]` to show a short,
+distinct window or tab title when room allows. The `icons` style shows centered
+icons without labels. HyprDeck prefers an icon source large enough for scaled
+outputs, falling back to the best available icon.
 
 ## Popup rendering
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run the Rust broker/GTK fixture using the background workspace's isolation.
+set -euo pipefail
+tool_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+launcher="${HYPRDECK_BACKGROUND_LAUNCHER:-$tool_dir/hyprdeck-background}"
+fixture="$(realpath -e -- "${1:?Pass the built visible-handoff-fixture executable}")"
+[[ -x $fixture && -f $launcher ]] || { echo "Build the fixture and provide the background launcher" >&2; exit 64; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+cp -- "$(dirname -- "$launcher")/hyprdeck-background-action.py" "$tmp/"
+# Add one read-only binding to the same isolated launcher, not a fallback.
+python3 - "$launcher" "$tmp/run" "$fixture" <<'PY'
+import pathlib
+import shlex
+import sys
+
+source, output, artifact = sys.argv[1:]
+source = pathlib.Path(source).read_text()
+prefix = '    --ro-bind "$action_helper" /opt/hyprdeck/background-action.py '
+assert source.count(prefix) == 1, "background launcher layout changed"
+fixture = '    --ro-bind ' + shlex.quote(artifact)
+fixture += ' /opt/hyprdeck/visible-handoff-fixture ' + chr(92) + '\n'
+pathlib.Path(output).write_text(source.replace(prefix, fixture + prefix))
+PY
+bash "$tmp/run" -- /usr/bin/bash -c 'exec /opt/hyprdeck/visible-handoff-fixture'

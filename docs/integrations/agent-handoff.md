@@ -76,3 +76,20 @@ retain the independent motion receipt and actual native F5 launch check.
    Rochester mouse exercise, with no user-operated test step.
 
 [qa]: ../development.md#festquest-rochester-mouse-checks
+
+## Disposable GUI proof
+
+With the private background launcher available, build and run the actual GTK
+named-action and stalled-writer fixture:
+
+```sh
+cargo build -p hyprdeck-core --example visible-handoff-fixture
+tools/test-visible-handoff target/debug/examples/visible-handoff-fixture
+```
+
+The fixture uses a named AT-SPI click bound to the actual GTK app process and
+asserts the corresponding signal within the mapped Wayland app. A second
+request deliberately stalls the adapter; local Stop must invalidate the grant,
+reap the adapter, and not close GTK. This tests process supervision on an actual
+disposable graphical app. It does not test a physical press on the Stop surface,
+compositor focus reconciliation, or the normal user desktop.

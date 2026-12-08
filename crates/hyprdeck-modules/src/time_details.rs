@@ -124,6 +124,7 @@ struct TimeDetails {
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
     focused_card: Option<usize>,
+    reveal_calendar: Cell<bool>,
 }
 
 impl TimeDetails {
@@ -134,6 +135,7 @@ impl TimeDetails {
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
             focused_card: calendar_trigger.then_some(CALENDAR),
+            reveal_calendar: Cell::new(calendar_trigger),
         }
     }
 
@@ -162,7 +164,20 @@ impl TimeDetails {
             .collect();
         let limit = (y - GAP + MARGIN - viewport).max(0.);
         self.scroll_limit.set(limit);
-        let offset = self.scroll.get().min(limit);
+        let mut offset = self.scroll.get().min(limit);
+        if self.reveal_calendar.replace(false)
+            && let Some(section) = sections.get(CALENDAR)
+            && section.card.height <= viewport
+        {
+            // Reveal the details on shorter screens without jumping when
+            // the card is already fully visible or taller than the viewport.
+            offset = offset
+                .clamp(
+                    (section.card.y + section.card.height - viewport).max(0.),
+                    section.card.y,
+                )
+                .min(limit);
+        }
         self.scroll.set(offset);
         for section in &mut sections {
             section.card.y -= offset;
@@ -280,6 +295,7 @@ impl PopupContent for TimeDetails {
                     let result = self.children[i]
                         .handle_event(event, Rect::new(0., 0., body.width, body.height));
                     if !matches!(result, PopupEventResult::Ignored) {
+                        self.reveal_calendar.set(i == CALENDAR);
                         return result;
                     }
                 }
@@ -323,6 +339,7 @@ impl PopupContent for TimeDetails {
                     && !matches!(result, PopupEventResult::Ignored)
                 {
                     self.focused_card = Some(i);
+                    self.reveal_calendar.set(i == CALENDAR);
                 }
                 result
             }

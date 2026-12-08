@@ -474,7 +474,7 @@ pub struct WindowInfo {
     pub is_urgent: bool,
 }
 
-/// A connected monitor as reported by Hyprland.
+/// A connected monitor in the compositor’s logical surface coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
     pub name: String,

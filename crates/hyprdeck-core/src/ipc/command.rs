@@ -288,6 +288,10 @@ struct RawMonitor {
     width: u32,
     #[serde(default)]
     height: u32,
+    #[serde(default = "unit_scale")]
+    scale: f64,
+    #[serde(default)]
+    transform: u32,
     #[serde(default)]
     active_workspace: RawActiveWorkspaceRef,
 }
@@ -298,12 +302,28 @@ struct RawActiveWorkspaceRef {
     id: i32,
 }
 
+fn unit_scale() -> f64 {
+    1.0
+}
+
 impl From<RawMonitor> for MonitorInfo {
     fn from(raw: RawMonitor) -> Self {
+        // Hyprland exposes mode pixels, but layer-shell anchors, pointer
+        // coordinates and panel layout are in logical, transformed pixels.
+        let (width, height) = if matches!(raw.transform, 1 | 3 | 5 | 7) {
+            (raw.height, raw.width)
+        } else {
+            (raw.width, raw.height)
+        };
+        let scale = if raw.scale.is_finite() && raw.scale > 0.0 {
+            raw.scale
+        } else {
+            unit_scale()
+        };
         MonitorInfo {
             name: raw.name,
-            width: raw.width,
-            height: raw.height,
+            width: (f64::from(width) / scale).round() as u32,
+            height: (f64::from(height) / scale).round() as u32,
             active_workspace: raw.active_workspace.id,
         }
     }
@@ -426,9 +446,29 @@ mod tests {
         let mons: Vec<MonitorInfo> = raw.into_iter().map(MonitorInfo::from).collect();
         assert_eq!(mons.len(), 1);
         assert_eq!(mons[0].name, "DP-1");
-        assert_eq!(mons[0].width, 3840);
-        assert_eq!(mons[0].height, 2160);
+        assert_eq!(mons[0].width, 2560);
+        assert_eq!(mons[0].height, 1440);
         assert_eq!(mons[0].active_workspace, 1);
+    }
+
+    #[test]
+    fn monitor_extents_follow_logical_layer_shell_coordinates() {
+        let raw = r#"[
+            {"name":"DP-2","width":3840,"height":2160,"scale":2.0},
+            {"name":"portrait","width":3840,"height":2160,"scale":1.5,"transform":5},
+            {"name":"flipped","width":2560,"height":1440,"scale":1.25,"transform":6},
+            {"name":"fallback","width":1920,"height":1080,"scale":0.0}
+        ]"#;
+        let monitors: Vec<RawMonitor> = serde_json::from_str(raw).unwrap();
+        let extents: Vec<_> = monitors
+            .into_iter()
+            .map(MonitorInfo::from)
+            .map(|m| (m.width, m.height))
+            .collect();
+        assert_eq!(
+            extents,
+            [(1920, 1080), (1440, 2560), (2048, 1152), (1920, 1080)]
+        );
     }
 
     #[test]

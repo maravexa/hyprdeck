@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Panels use logical display dimensions on scaled and rotated outputs. The
+  date widget reserves space for the full formatted date on one line.
+
 - Notification startup refuses an occupied service name instead of replacing
   another daemon. Real private-bus tests cover zbus and independent GLib clients.
 - Locked Quinn protocol/UDP and rustix patch releases resolve the current

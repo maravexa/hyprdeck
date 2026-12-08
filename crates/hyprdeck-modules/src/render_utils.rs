@@ -285,6 +285,25 @@ pub fn draw_text_ellipsis(
     draw_text(pixmap, &s, rect, font_family, font_size, color)
 }
 
+/// Measure a single line with the same font shaping as the bar renderer.
+pub fn measure_text_line(text: &str, font_family: &str, font_size: f32) -> f32 {
+    with_font(|fs, _| {
+        let line_height = (font_size * 1.2).ceil();
+        let mut buffer = Buffer::new(fs, Metrics::new(font_size, line_height));
+        buffer.set_text(
+            text,
+            &Attrs::new().family(Family::Name(font_family)),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(fs, false);
+        buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0, f32::max)
+    })
+}
+
 /// Estimate rendered width using a character-count heuristic (no layout pass).
 ///
 /// Used by `desired_size()` implementations that cannot call into a Canvas.

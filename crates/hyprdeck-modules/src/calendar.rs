@@ -66,6 +66,17 @@ impl CalendarModule {
         }
     }
 
+    fn panel_font(theme: &ThemeContext) -> (&str, f32) {
+        (
+            theme
+                .fonts
+                .bold_family
+                .as_deref()
+                .unwrap_or(&theme.fonts.family),
+            render_utils::effective_font_size(theme.icon_slot_size, theme.fonts.size),
+        )
+    }
+
     fn compute_display(config: &CalendarConfig, date: NaiveDate) -> String {
         match config.system {
             CalendarSystem::Gregorian => {
@@ -143,11 +154,12 @@ impl PanelModule for CalendarModule {
         } else {
             self.display_text.as_str()
         };
-        let h = theme.fonts.size + theme.padding.top + theme.padding.bottom;
-        let font_size = render_utils::effective_font_size(h, theme.fonts.size);
-        let w = render_utils::estimate_text_width(sample, font_size)
+        let (font, font_size) = Self::panel_font(theme);
+        let h = (font_size * 1.2).ceil() + theme.padding.top + theme.padding.bottom;
+        let w = render_utils::measure_text_line(sample, font, font_size).ceil()
             + theme.padding.left
-            + theme.padding.right;
+            + theme.padding.right
+            + 2.0;
         Size::new(w, h)
     }
 
@@ -167,12 +179,7 @@ impl PanelModule for CalendarModule {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let font_size = render_utils::effective_font_size(bounds.height, theme.fonts.size);
-        let font = theme
-            .fonts
-            .bold_family
-            .as_deref()
-            .unwrap_or(&theme.fonts.family);
+        let (font, font_size) = Self::panel_font(theme);
         render_utils::draw_text_centered(
             canvas,
             &self.display_text,

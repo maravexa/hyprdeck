@@ -116,9 +116,9 @@ For panel placement, layouts, and style settings, see [Themes](themes.md).
 ### Notification history
 
 Classic GNOME includes a white exclamation mark near the right end of the top
-bar. It gently glows cyan while there are cards in history and stays plain
+bar. The mark itself gently pulses cyan when history has cards and stays
 white when the drawer is empty. With `HYPRDECK_REDUCED_MOTION` set, the cyan
-glow stays steady. Click the mark to toggle the midnight-blue drawer on
+mark stays steady. Click the mark to toggle the midnight-blue drawer on
 that display, or press Escape to close it without dismissing any entries.
 
 The drawer keeps up to 256 recent cards. Toast timeouts and an application's
@@ -127,7 +127,7 @@ card removes it from history too. The drawer runs along the right edge
 between the bars. Toasts and drawer cards use the same app icon, typography,
 and local received time. Older saved cards without a time remain blank.
 Application notifications have cyan borders and local agent reload receipts
-have orange borders. Hover over the header × to preview with red borders
+have orange borders and warm background shades. Hover over the header × to preview with red borders
 which cards it will clear. Click × to clear them. Click a card to show all
 of its saved text, then choose **Dismiss** or **Open**.
 Open uses the application's own default notification action when available,
@@ -159,15 +159,16 @@ replacing those top-panel modules with `quick_controls`.
 
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
 widgets. The Earth Moon icon is cyan above the configured observer’s horizon
-and white below. Click any one to toggle the same right-edge drawer. Its sections are
+and dark gray below. Click any one to toggle the same right-edge drawer. Its sections are
 Clock, Calendar, Luna, and Sol, in that order. The clock pairs a cyan digital
 readout on the left with an analog dial on the right.
 
 The calendar shows the month in the center and the year on the right.
-Click the top-bar date to open the calendar with day details. If you opened
-from the clock or Moon, click the Calendar card or a date to see the details.
-Select another date to see its holidays. In the expanded view, click the
-calendar label to switch between Gregorian and Discordian. The Discordian
+The calendar opens compact from any of the three widgets. Click Calendar to
+expand day details, then select a date to see its holidays. Click month (or
+season) to pick it from a list. Click year to scroll the available years or
+type an exact year and press Enter. In the expanded view, click the Calendar
+label to switch between Gregorian and Discordian. The Discordian
 view uses five seasons and a five-day week; a cyan outline marks its holydays.
 The holiday list includes the standard nationwide
 [U.S. federal holidays](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/)
@@ -182,8 +183,12 @@ For the date grid headings:
 weekday_labels = "short" # Three letters (default); "single" uses one.
 ```
 
-Click a sky card to expand it and choose an alternate observer. Sol and Luna
-can display different locations without changing your configured default.
+Click a sky card to expand it, then click the location to type a city name,
+postal code (optionally add its country code), or signed latitude and
+longitude such as `44.352, -68.225`. Sol and Luna can display different places
+without changing your configured default. Searches never leave the computer.
+Named and postal searches use a local GeoNames index; arbitrary coordinates do
+not need it. See [offline observer data](modules.md#offline-observer-data).
 Scroll to see lower sections on short displays. The GNOME date defaults to
 the local `YYYY-MM-DD`, with time shown separately in the center. An explicit
 `[modules.calendar]` `date_format` still takes precedence.

@@ -73,7 +73,8 @@ horizon dial and an elevation chart for the computer's local day, with rise
 and set marked in local time. Each header shows the observer location and
 signed elevation and a matching up or down triangle. The markers use the
 current Moon phase or a Sun star. Click a card to toggle its bearing,
-visibility notes, and offline observer selector.
+visibility notes, and offline observer selector. Type a city, postal code,
+or latitude and longitude. Labels distinguish candidate places and countries.
 The bottom summarizes lunar illumination or daylight duration and solar noon. UV is not inferred
 from elevation: it requires a separate weather data source.
 
@@ -93,3 +94,30 @@ The Moon model uses
 with observer parallax, checked against [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/manual.html).
 See the [U.S. Naval Observatory's rise and set definitions](https://aa.usno.navy.mil/faq/RST_defs)
 for the difference between geometric elevation and visible rise and set.
+
+### Offline observer data
+
+The data file is `$XDG_DATA_HOME/hyprdeck/places.tsv` (default
+`~/.local/share/hyprdeck/places.tsv`). Set `places_path` under
+`[modules.lunar]` to override it. The application seeks sorted records
+off the render thread; it does not load a worldwide index into memory or
+send queries over the network. Without the file, preset places and
+arbitrary signed coordinates still work. Coordinates without a known
+time zone use the device clock, as labeled.
+
+Build the index with `python3 tools/build_sky_places.py INPUT_DIRECTORY OUTPUT_FILE`.
+Use `cities500.zip` and `admin1CodesASCII.txt` from the
+[GeoNames gazetteer](https://download.geonames.org/export/dump/),
+`allCountries.zip` from the [GeoNames postal export](https://download.geonames.org/export/zip/),
+and optionally that export's `CA_full.csv.zip`, `GB_full.csv.zip`, and
+`NL_full.csv.zip`. The converter preserves ambiguous results with region
+and country labels and writes a separate provenance file. There is no
+claim of every named place or postal code: the source's geographic
+coverage and postal granularity vary. An explicit country code such as
+`14564 US` disambiguates shared codes.
+
+[GeoNames](https://www.geonames.org/export/) data is offered under the
+[Creative Commons Attribution 4.0 license](https://creativecommons.org/licenses/by/4.0/).
+The optional Great Britain file includes Royal Mail data, copyright and
+database right 2022. The generated index is modified from these sources and
+is not committed to this repository.

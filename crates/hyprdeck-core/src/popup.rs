@@ -19,8 +19,8 @@ use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_shm;
 
 use crate::action::Action;
-use crate::geometry::{Rect, Size};
-use crate::module::{InputEvent, ThemeContext};
+use crate::geometry::{Point, Rect, Size};
+use crate::module::{InputEvent, MouseButton, ThemeContext};
 use crate::render::Canvas;
 
 // ── Popup event result ─────────────────────────────────────────────────────────
@@ -226,6 +226,7 @@ pub struct PopupState {
     /// Popup surface height in pixels (set by `attach_surface`).
     pub height: u32,
     buffer_scale: u32,
+    trigger_bounds: Option<Rect>,
 }
 
 impl PopupState {
@@ -242,6 +243,7 @@ impl PopupState {
             width: 0,
             height: 0,
             buffer_scale: 1,
+            trigger_bounds: None,
         }
     }
 
@@ -259,6 +261,7 @@ impl PopupState {
         self.width = 0;
         self.height = 0;
         self.buffer_scale = 1;
+        self.trigger_bounds = None;
     }
 
     /// Open a popup for `module_id`, closing any existing popup first.
@@ -303,6 +306,11 @@ impl PopupState {
         self.width = width;
         self.height = height;
         self.dirty = true;
+    }
+
+    /// Remember the triggering widget's rectangle in popup-local logical coordinates.
+    pub fn set_trigger_bounds(&mut self, bounds: Rect) {
+        self.trigger_bounds = Some(bounds);
     }
 
     /// All public dimensions and pointer coordinates stay surface-local logical pixels.
@@ -482,6 +490,25 @@ impl PopupState {
     /// Returns `None` if no popup is open. If the result is [`PopupEventResult::Close`]
     /// the popup is automatically closed before returning.
     pub fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> Option<PopupEventResult> {
+        // Some compositors refocus the new layer directly after it appears,
+        // even while the pointer is still over the original panel widget.
+        // A second press then reaches this popup with out-of-surface coordinates.
+        if let InputEvent::MousePress {
+            x,
+            y,
+            button: MouseButton::Left,
+        } = *event
+        {
+            let point = Point::new(x, y);
+            if !bounds.contains(point)
+                && self
+                    .trigger_bounds
+                    .is_some_and(|trigger| trigger.contains(point))
+            {
+                self.close();
+                return Some(PopupEventResult::Close);
+            }
+        }
         let content = self.content.as_mut()?;
         let result = content.handle_event(event, bounds);
         match &result {

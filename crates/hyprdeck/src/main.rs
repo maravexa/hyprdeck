@@ -613,10 +613,11 @@ impl AppState {
         // Anchor and margin place the popup flush against the panel surface,
         // with the popup's cross-axis centre aligned on the triggering module.
         // Clamp to keep the popup fully on-screen (4px margin from output edge).
-        match edge {
+        let (popup_x, popup_y) = match edge {
             Edge::Top if sidebar => {
                 layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
                 layer.set_margin(panel_h as i32, 0, 0, 0);
+                (output_w.saturating_sub(width) as f32, panel_h as f32)
             }
             Edge::Top => {
                 layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -631,6 +632,7 @@ impl AppState {
                     module_center_x, popup_left, margin_top, margin_left
                 );
                 layer.set_margin(margin_top, 0, 0, margin_left);
+                (popup_left as f32, panel_h as f32)
             }
             Edge::Bottom => {
                 layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
@@ -645,6 +647,7 @@ impl AppState {
                     popup_left, margin_bottom, margin_left
                 );
                 layer.set_margin(0, 0, margin_bottom, margin_left);
+                (popup_left as f32, -(height as f32))
             }
             Edge::Left => {
                 layer.set_anchor(Anchor::LEFT | Anchor::TOP);
@@ -659,6 +662,7 @@ impl AppState {
                     popup_top, margin_top, margin_left
                 );
                 layer.set_margin(margin_top, 0, 0, margin_left);
+                (panel_w as f32, popup_top as f32)
             }
             Edge::Right => {
                 layer.set_anchor(Anchor::RIGHT | Anchor::TOP);
@@ -673,8 +677,9 @@ impl AppState {
                     popup_top, margin_top, margin_right
                 );
                 layer.set_margin(margin_top, margin_right, 0, 0);
+                (-(width as f32), popup_top as f32)
             }
-        }
+        };
 
         // Initial empty commit → compositor sends configure.
         layer.commit();
@@ -697,6 +702,12 @@ impl AppState {
         let output = self.app.outputs.get_mut(output_name).unwrap();
         output.panels[panel_idx].popup.set_buffer_scale(scale);
         output.panels[panel_idx].attach_popup_surface(layer, pool, width, height);
+        output.panels[panel_idx].popup.set_trigger_bounds(Rect::new(
+            module_bounds.x - popup_x,
+            module_bounds.y - popup_y,
+            module_bounds.width,
+            module_bounds.height,
+        ));
     }
 
     /// Process an [`InputResult`] that was returned by a panel's `handle_input`.

@@ -119,6 +119,61 @@ fn sky_marker(pm: &mut Pixmap, pt: Point, solar: bool, phase: f64) {
     }
 }
 
+const LABEL_WIDTH: f32 = 48.;
+const LABEL_HEIGHT: f32 = 17.;
+const SYMBOL_CLEARANCE: f32 = 11.;
+
+fn rects_touch(a: Rect, b: Rect, gap: f32) -> bool {
+    a.x < b.x + b.width + gap
+        && a.x + a.width + gap > b.x
+        && a.y < b.y + b.height + gap
+        && a.y + a.height + gap > b.y
+}
+
+/// Keep the time by its crossing if possible. Try the next vertical row
+/// before sliding it sideways, preserving its association with the arrow.
+fn crossing_label_rect(
+    anchor_x: f32,
+    rise: bool,
+    span: Rect,
+    live: Point,
+    occupied: &[Rect],
+) -> Option<Rect> {
+    if span.width < LABEL_WIDTH {
+        return None;
+    }
+    let max_x = span.x + span.width - LABEL_WIDTH;
+    let x = (anchor_x - LABEL_WIDTH / 2.).clamp(span.x, max_x);
+    let marker = Rect::new(
+        live.x - SYMBOL_CLEARANCE,
+        live.y - SYMBOL_CLEARANCE,
+        SYMBOL_CLEARANCE * 2.,
+        SYMBOL_CLEARANCE * 2.,
+    );
+    // Positions are relative to the row just above the plotted area.
+    let rows = if rise {
+        [21., 0., 51., 71.]
+    } else {
+        [51., 71., 21., 0.]
+    };
+    [0., -18., 18., -36., 36.].into_iter().find_map(|offset| {
+        rows.into_iter()
+            .filter(|dy| dy + LABEL_HEIGHT <= span.height)
+            .map(|dy| {
+                Rect::new(
+                    (x + offset).clamp(span.x, max_x),
+                    span.y + dy,
+                    LABEL_WIDTH,
+                    LABEL_HEIGHT,
+                )
+            })
+            .find(|r| {
+                !rects_touch(*r, marker, 0.)
+                    && !occupied.iter().any(|other| rects_touch(*r, *other, 2.))
+            })
+    })
+}
+
 impl LunarPopup {
     pub(super) fn refresh_at(&mut self, utc: i64) -> bool {
         if self
@@ -190,9 +245,31 @@ impl LunarPopup {
         };
         let solar = self.sky_body == SkyBody::Sun;
         let body_name = if solar { "Sol" } else { "Luna" };
-        let heading = format!("{body_name} · {}", o.label);
+        let name_width = render_utils::measure_text_line(body_name, &t.fonts.family, 14.) + 2.;
+        let location = format!("· {}", o.label);
+        let heading = |pm: &mut Pixmap, width: f32| {
+            // The title is fixed, not an elidable user label. The elision
+            // helper's conservative heuristic can shorten a measured “Sol”.
+            render_utils::draw_text(
+                pm,
+                body_name,
+                Rect::new(b.x + 6., b.y + 3., name_width, 17.),
+                &t.fonts.family,
+                14.,
+                CYAN,
+            );
+            text(
+                pm,
+                &location,
+                6. + name_width + 4.,
+                3.,
+                width - name_width - 4.,
+                14.,
+                WHITE,
+            );
+        };
         let Some(track) = &self.track else {
-            text(pm, &heading, 6., 3., b.width - 12., 14., WHITE);
+            heading(pm, b.width - 12.);
             text(
                 pm,
                 "Set a valid latitude and longitude.",
@@ -212,15 +289,7 @@ impl LunarPopup {
         };
         let status = format!("{:+.1}° · {status}", pos.alt);
         let status_width = render_utils::estimate_text_width(&status, 12.) + 7.;
-        text(
-            pm,
-            &heading,
-            6.,
-            3.,
-            b.width - status_width - 18.,
-            14.,
-            WHITE,
-        );
+        heading(pm, b.width - status_width - 18.);
         text(
             pm,
             &status,
@@ -281,10 +350,10 @@ impl LunarPopup {
         }
         let mark = plot(track.fraction(track.minute * 60), pos.alt);
         line(pm, pt(mark.x, b.y + 57.), pt(mark.x, b.y + 145.), GRID, 1.);
-        sky_marker(pm, mark, solar, self.phase_fraction);
         // Use the physical rise/set estimate for markers; its small refraction
         // offset from the geometric baseline is not resolvable at this scale.
-        let mut label_right = [f32::NEG_INFINITY; 2];
+        let label_span = Rect::new(left, b.y + 55., right - left, 89.);
+        let mut labels = Vec::with_capacity(track.crossings.len());
         let mut hidden = [false; 2];
         for evt in &track.crossings {
             let f = track.fraction(evt.utc);
@@ -326,34 +395,29 @@ impl LunarPopup {
                     1.5,
                 );
             }
-            let (row, y, glyph) = match evt.kind {
-                CrossingKind::Rise => (0, 76., "↑"),
-                CrossingKind::Set => (1, 106., "↓"),
+            let (row, glyph) = match evt.kind {
+                CrossingKind::Rise => (0, "↑"),
+                CrossingKind::Set => (1, "↓"),
             };
-            let label = format!("{glyph} {}", track.event_clock(evt.utc));
-            let label_width = 48.;
-            let label_x = (pos.x - label_width / 2.).clamp(left, right - label_width);
-            if label_x >= label_right[row] + 2. {
-                render_utils::fill_rounded_rect(
-                    pm,
-                    Rect::new(label_x, b.y + y, label_width, 17.),
-                    MIDNIGHT,
-                    4.,
-                );
+            if let Some(rect) = crossing_label_rect(pos.x, row == 0, label_span, mark, &labels) {
+                let label = format!("{glyph} {}", track.event_clock(evt.utc));
+                render_utils::fill_rounded_rect(pm, rect, MIDNIGHT, 4.);
                 text(
                     pm,
                     &label,
-                    label_x - b.x + 4.,
-                    y,
-                    label_width - 5.,
+                    rect.x - b.x + 4.,
+                    rect.y - b.y,
+                    rect.width - 5.,
                     10.,
                     color,
                 );
-                label_right[row] = label_x + label_width;
+                labels.push(rect);
             } else {
                 hidden[row] = true;
             }
         }
+        // A live symbol wins over a nearby horizon arrow as well as the time labels.
+        sky_marker(pm, mark, solar, self.phase_fraction);
         text(pm, "00:00", 123., 145., 32., 10., GRAY);
         text(pm, "24:00", b.width - 43., 145., 38., 10., GRAY);
 
@@ -436,6 +500,38 @@ impl LunarPopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_times_move_off_the_current_symbol_at_any_chart_position() {
+        for width in [125., 220., 245.] {
+            let span = Rect::new(123., 55., width, 89.);
+            for rise in [true, false] {
+                for anchor in [span.x, span.center().x, span.x + span.width] {
+                    let base =
+                        crossing_label_rect(anchor, rise, span, Point::new(0., 0.), &[]).unwrap();
+                    let moved =
+                        crossing_label_rect(anchor, rise, span, base.center(), &[]).unwrap();
+                    assert_ne!((base.x, base.y), (moved.x, moved.y));
+                    for x in (123..=(123. + width) as u32).step_by(4) {
+                        for y in (60..=142).step_by(3) {
+                            let live = Point::new(x as f32, y as f32);
+                            let clearance = Rect::new(live.x - 11., live.y - 11., 22., 22.);
+                            let placed =
+                                crossing_label_rect(anchor, rise, span, live, &[]).unwrap();
+                            let other =
+                                crossing_label_rect(anchor, !rise, span, live, &[placed]).unwrap();
+                            for r in [placed, other] {
+                                assert!(r.x >= span.x && r.x + r.width <= span.x + span.width);
+                                assert!(r.y >= span.y && r.y + r.height <= span.y + span.height);
+                                assert!(!rects_touch(r, clearance, 0.));
+                            }
+                            assert!(!rects_touch(placed, other, 2.));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn distinct_markers_show_solar_rays_and_actual_moon_phase() {

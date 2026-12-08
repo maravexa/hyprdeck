@@ -15,6 +15,10 @@ pub(crate) const TITLE_SIZE: f32 = 15.;
 pub(crate) const BODY_SIZE: f32 = 13.;
 const CARD_FILL: Color = [29, 42, 66, 255];
 const ICON_FILL: Color = [18, 29, 50, 255];
+const AGENT_CARD_FILL: Color = [63, 36, 25, 255];
+const AGENT_ICON_FILL: Color = [87, 47, 30, 255];
+const AGENT_TEXT: Color = [255, 233, 219, 255];
+const AGENT_MUTED: Color = [229, 189, 165, 255];
 const PADDING: f32 = 12.;
 const ICON_SIDE: f32 = 64.;
 const TITLE_Y: f32 = 26.;
@@ -129,7 +133,12 @@ impl CardContent<'_> {
         border_preview: Option<Color>,
     ) {
         let cue = self.cue();
-        draw::fill_rounded_rect(canvas, bounds, CARD_FILL, 8.);
+        let (fill, tile_fill, title_ink, detail_ink) = if self.agent_reload {
+            (AGENT_CARD_FILL, AGENT_ICON_FILL, AGENT_TEXT, AGENT_MUTED)
+        } else {
+            (CARD_FILL, ICON_FILL, TEXT, MUTED)
+        };
+        draw::fill_rounded_rect(canvas, bounds, fill, 8.);
         draw::stroke_rounded_rect(canvas, bounds, cue, 8., 2.);
         if let Some(preview) = border_preview {
             draw::stroke_rounded_rect(canvas, bounds, preview, 8., 2.);
@@ -138,7 +147,7 @@ impl CardContent<'_> {
         let font = &theme.fonts.family;
         if content_left(bounds.width) > PADDING && bounds.height >= COMPACT_HEIGHT {
             let tile = Rect::new(bounds.x + PADDING, bounds.y + PADDING, ICON_SIDE, ICON_SIDE);
-            draw::fill_rounded_rect(canvas, tile, ICON_FILL, 7.);
+            draw::fill_rounded_rect(canvas, tile, tile_fill, 7.);
             if let Some(icon) = icon {
                 let factor = (ICON_SIDE - 12.) / icon.width().max(icon.height()).max(1) as f32;
                 let w = icon.width() as f32 * factor;
@@ -188,7 +197,7 @@ impl CardContent<'_> {
                     Rect::new(x + w - width, header_y, width, 17.),
                     font,
                     11.,
-                    MUTED,
+                    detail_ink,
                 );
             }
         }
@@ -210,7 +219,7 @@ impl CardContent<'_> {
                     Rect::new(x, y, w, TITLE_ROW),
                     font,
                     TITLE_SIZE,
-                    TEXT,
+                    title_ink,
                 );
                 y += TITLE_ROW;
             }
@@ -221,7 +230,7 @@ impl CardContent<'_> {
                     Rect::new(x, y, w, BODY_ROW),
                     font,
                     BODY_SIZE,
-                    MUTED,
+                    detail_ink,
                 );
                 y += BODY_ROW;
             }
@@ -232,7 +241,7 @@ impl CardContent<'_> {
                 Rect::new(x, y, w, TITLE_ROW),
                 font,
                 TITLE_SIZE,
-                TEXT,
+                title_ink,
             );
             let mut body_line = |line, row| {
                 draw::draw_text_ellipsis(
@@ -241,7 +250,7 @@ impl CardContent<'_> {
                     Rect::new(x, bounds.y + BODY_Y + row as f32 * BODY_ROW, w, BODY_ROW),
                     font,
                     BODY_SIZE,
-                    MUTED,
+                    detail_ink,
                 );
             };
             if self.agent_reload {
@@ -337,6 +346,31 @@ mod tests {
     }
 
     #[test]
+    fn warm_receipt_keeps_readable_contrast_over_both_backgrounds() {
+        fn luminance(color: Color) -> f64 {
+            let linear = |channel| {
+                let value = f64::from(channel) / 255.;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+        }
+
+        for (ink, fill) in [
+            (AGENT_TEXT, AGENT_CARD_FILL),
+            (AGENT_MUTED, AGENT_CARD_FILL),
+            (handoff_visual::ORANGE, AGENT_CARD_FILL),
+            (handoff_visual::ORANGE, AGENT_ICON_FILL),
+        ] {
+            let ratio = (luminance(ink) + 0.05) / (luminance(fill) + 0.05);
+            assert!(ratio >= 4.5, "insufficient receipt contrast: {ratio:.2}:1");
+        }
+    }
+
+    #[test]
     fn toast_and_drawer_cards_match_at_each_density_and_only_real_receipts_are_orange() {
         let history = NotificationHistory::default();
         let mut center = NotificationCenter::with_history(history.clone());
@@ -366,10 +400,17 @@ mod tests {
         );
         let (_, cards) = history.snapshot();
 
-        for ((toast, stored), expected_color) in center
-            .visible(2)
-            .zip(cards.iter())
-            .zip([handoff_visual::ORANGE, CYAN])
+        for ((toast, stored), (expected_color, fill, tile_fill, title_ink, detail_ink)) in
+            center.visible(2).zip(cards.iter()).zip([
+                (
+                    handoff_visual::ORANGE,
+                    AGENT_CARD_FILL,
+                    AGENT_ICON_FILL,
+                    AGENT_TEXT,
+                    AGENT_MUTED,
+                ),
+                (CYAN, CARD_FILL, ICON_FILL, TEXT, MUTED),
+            ])
         {
             assert_eq!(stored.received_unix, Some(toast.received_unix()));
             let icon = image::RgbaImage::from_pixel(14, 7, image::Rgba([250, 16, 200, 255]));
@@ -408,12 +449,13 @@ mod tests {
                     pixel(&from_toast, 44 * scale, 44 * scale),
                     [250, 16, 200, 255]
                 );
-                assert_eq!(pixel(&from_toast, 44 * scale, 21 * scale), ICON_FILL);
+                assert_eq!(pixel(&from_toast, 44 * scale, 21 * scale), tile_fill);
+                assert_eq!(pixel(&from_toast, 240 * scale, 86 * scale), fill);
                 assert!(
                     from_toast
                         .data()
                         .chunks_exact(4)
-                        .any(|p| p == TEXT || p == MUTED),
+                        .any(|p| p == title_ink || p == detail_ink),
                     "notification text never rendered at {scale}×"
                 );
             }

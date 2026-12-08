@@ -27,6 +27,17 @@ const ROW: f32 = 50.;
 const GAP: f32 = 8.;
 const MARGIN: f32 = 12.;
 
+/// Optical bounds and stroke weight for the two adjacent right-edge controls.
+pub(crate) fn status_glyph(bounds: Rect, theme: &ThemeContext) -> (Rect, f32) {
+    let content = draw::icon_content_rect(bounds, theme.icon_padding);
+    let side = content.width * 0.75;
+    let center = content.center();
+    (
+        Rect::new(center.x - side / 2., center.y - side / 2., side, side),
+        side * 0.21,
+    )
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Section {
@@ -177,20 +188,17 @@ impl PanelModule for QuickControls {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let r = draw::icon_content_rect(bounds, theme.icon_padding);
-        let width = r.width.min(r.height) * 0.75;
-        let center = r.center();
-        for dy in [-0.22, 0.0, 0.22] {
+        let (glyph, stroke) = status_glyph(bounds, theme);
+        for y in [
+            glyph.y,
+            glyph.center().y - stroke / 2.,
+            glyph.y + glyph.height - stroke,
+        ] {
             draw::fill_rounded_rect(
                 canvas,
-                Rect::new(
-                    center.x - width / 2.,
-                    center.y + dy * width - 0.85,
-                    width,
-                    1.7,
-                ),
+                Rect::new(glyph.x, y, glyph.width, stroke),
                 theme.colors.foreground,
-                0.85,
+                stroke / 2.,
             );
         }
     }

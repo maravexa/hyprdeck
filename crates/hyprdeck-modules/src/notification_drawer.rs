@@ -13,6 +13,7 @@ use crate::notification_card::{
     self as card_ui, BODY_SIZE, COMPACT_HEIGHT as CARD_HEIGHT, CYAN, CardContent, ExpandedText,
     MUTED, TEXT, TITLE_SIZE,
 };
+use crate::quick_controls::status_glyph;
 use crate::render_utils as draw;
 
 pub const ID: &str = "notification_history";
@@ -27,8 +28,9 @@ const PULSE_FRAME_SECONDS: f32 = 1. / 24.;
 const PULSE_DURATION: f32 = 5.;
 const INDICATOR_PULSE_SECONDS: f32 = 3.2;
 const INDICATOR_FRAME_SECONDS: f32 = 1. / 20.;
-const INDICATOR_MIN_ALPHA: u8 = 35;
-const INDICATOR_MAX_ALPHA: u8 = 110;
+const INDICATOR_DIM: [u8; 3] = [42, 161, 188];
+const INDICATOR_BRIGHT: [u8; 3] = [114, 238, 255];
+const INDICATOR_STEPS: u8 = 100;
 
 fn preview_border(seconds: f32) -> [u8; 4] {
     let mut color = CLEAR_PREVIEW_BORDER;
@@ -45,7 +47,7 @@ pub struct NotificationWidget {
     reduced_motion: bool,
     pulse_phase: f32,
     pulse_frame: f32,
-    glow_alpha: u8,
+    pulse_level: u8,
 }
 
 impl NotificationWidget {
@@ -57,14 +59,25 @@ impl NotificationWidget {
         self.has_history = has_history;
         self.pulse_phase = 0.;
         self.pulse_frame = 0.;
-        self.glow_alpha = if !has_history {
-            0
-        } else if self.reduced_motion {
-            (INDICATOR_MAX_ALPHA + INDICATOR_MIN_ALPHA) / 2
+        self.pulse_level = if self.reduced_motion {
+            INDICATOR_STEPS / 2
         } else {
-            INDICATOR_MIN_ALPHA
+            0
         };
         true
+    }
+
+    fn ink(&self) -> [u8; 4] {
+        if !self.has_history {
+            return [255; 4];
+        }
+        let weight = f32::from(self.pulse_level) / f32::from(INDICATOR_STEPS);
+        let [red, green, blue] = std::array::from_fn(|index| {
+            let dim = f32::from(INDICATOR_DIM[index]);
+            let bright = f32::from(INDICATOR_BRIGHT[index]);
+            (dim + (bright - dim) * weight).round() as u8
+        });
+        [red, green, blue, 255]
     }
 }
 
@@ -98,36 +111,24 @@ impl PanelModule for NotificationWidget {
         self.pulse_frame %= INDICATOR_FRAME_SECONDS;
         let wave =
             0.5 - 0.5 * (self.pulse_phase * std::f32::consts::TAU / INDICATOR_PULSE_SECONDS).cos();
-        let alpha = INDICATOR_MIN_ALPHA
-            + (wave * f32::from(INDICATOR_MAX_ALPHA - INDICATOR_MIN_ALPHA)).round() as u8;
-        std::mem::replace(&mut self.glow_alpha, alpha) != alpha
+        let level = (wave * f32::from(INDICATOR_STEPS)).round() as u8;
+        std::mem::replace(&mut self.pulse_level, level) != level
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let r = draw::icon_content_rect(bounds, theme.icon_padding);
-        let center = r.center();
-        let k = r.width / 20.;
-        if self.glow_alpha > 0 {
-            let [red, green, blue, _] = CYAN;
-            draw::fill_circle(
-                canvas,
-                center,
-                9.4 * k,
-                [red, green, blue, self.glow_alpha / 3],
-            );
-            draw::fill_circle(canvas, center, 7.2 * k, [red, green, blue, self.glow_alpha]);
-        }
-        let white = [255; 4];
+        let (glyph, stroke) = status_glyph(bounds, theme);
+        let x = glyph.center().x - stroke / 2.;
+        let ink = self.ink();
         draw::fill_rounded_rect(
             canvas,
-            Rect::new(center.x - 1.7 * k, center.y - 7.5 * k, 3.4 * k, 10.2 * k),
-            white,
-            1.7 * k,
+            Rect::new(x, glyph.y, stroke, glyph.height * 0.67),
+            ink,
+            stroke / 2.,
         );
         draw::fill_circle(
             canvas,
-            Point::new(center.x, center.y + 5.6 * k),
-            1.75 * k,
-            white,
+            Point::new(glyph.center().x, glyph.y + glyph.height - stroke / 2.),
+            stroke / 2.,
+            ink,
         );
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
@@ -631,14 +632,14 @@ mod tests {
     }
 
     #[test]
-    fn indicator_is_solid_white_and_only_animates_with_history() {
+    fn status_glyphs_share_height_and_only_the_pending_exclamation_pulses() {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
 
         let mut widget = NotificationWidget::default();
         let theme = ThemeContext {
             colors: ColorPalette {
                 background: [0; 4],
-                foreground: [170; 4],
+                foreground: [238, 238, 236, 255],
                 accent: [255, 0, 0, 255],
                 urgent: [0; 4],
                 separator: [0; 4],
@@ -667,6 +668,26 @@ mod tests {
             [p.red(), p.green(), p.blue(), p.alpha()]
         };
         let empty = raster(&widget);
+        let mut hamburger = Pixmap::new(30, 30).unwrap();
+        crate::quick_controls::QuickControls::new(Default::default()).render(
+            &mut hamburger,
+            &theme,
+            Rect::new(0., 0., 30., 30.),
+        );
+        let ink_rows = |canvas: &Pixmap| {
+            (0..canvas.height())
+                .filter(|&y| color_at(canvas, 15, y)[3] >= 128)
+                .collect::<Vec<_>>()
+        };
+        let mark_rows = ink_rows(&empty);
+        let menu_rows = ink_rows(&hamburger);
+        assert_eq!(mark_rows.first(), menu_rows.first());
+        assert_eq!(mark_rows.last(), menu_rows.last());
+        assert_eq!(
+            menu_rows.len(),
+            12,
+            "three strokes, each visually four pixels thick"
+        );
         assert_eq!(color_at(&empty, 15, 10), [255; 4]);
         assert_eq!(color_at(&empty, 15, 22), [255; 4]);
         assert_eq!(color_at(&empty, 20, 15), [0; 4]);
@@ -680,9 +701,19 @@ mod tests {
         assert!(!widget.tick_animation(INDICATOR_FRAME_SECONDS / 2.));
         assert!(widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
         let bright = raster(&widget);
-        assert_eq!(color_at(&bright, 15, 10), [255; 4]);
-        assert_eq!(color_at(&bright, 15, 22), [255; 4]);
-        assert!(color_at(&bright, 20, 15)[3] > color_at(&dim, 20, 15)[3]);
+        assert_eq!(color_at(&dim, 15, 10), [42, 161, 188, 255]);
+        assert_eq!(color_at(&bright, 15, 10), [114, 238, 255, 255]);
+        assert_eq!(color_at(&bright, 15, 22), [114, 238, 255, 255]);
+        let coverage = |p: &Pixmap| {
+            p.data()
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(coverage(&dim), coverage(&empty), "no extra halo pixels");
+        assert_eq!(coverage(&bright), coverage(&empty), "no extra halo pixels");
 
         widget.history.dismiss(1);
         assert!(widget.refresh_presence());
@@ -694,7 +725,8 @@ mod tests {
         assert!(widget.refresh_presence());
         assert!(!widget.is_animating());
         let steady = raster(&widget);
-        assert!(color_at(&steady, 20, 15)[3] > 0);
+        assert_eq!(color_at(&steady, 15, 10), [78, 200, 222, 255]);
+        assert_eq!(coverage(&steady), coverage(&empty));
         assert!(!widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
         assert_eq!(steady.data(), raster(&widget).data());
     }

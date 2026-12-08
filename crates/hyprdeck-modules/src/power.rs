@@ -185,7 +185,13 @@ impl PanelModule for PowerModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        Some(Box::new(PowerPopup::new(&self.config.commands)))
+        Some(Box::new(self.popup()))
+    }
+}
+
+impl PowerModule {
+    pub(crate) fn popup(&self) -> PowerPopup {
+        PowerPopup::new(&self.config.commands)
     }
 }
 
@@ -237,6 +243,56 @@ impl PowerPopup {
             ],
             hovered_index: None,
         }
+    }
+
+    fn action(&self, index: usize) -> PopupEventResult {
+        let parts: Vec<_> = self.items[index].command.split_whitespace().collect();
+        if let Some((program, args)) = parts.split_first() {
+            return PopupEventResult::Action(Action::Exec {
+                command: program.to_string(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+            });
+        }
+        PopupEventResult::Ignored
+    }
+
+    fn grid_cell(bounds: Rect, index: usize) -> Rect {
+        let width = ((bounds.width - 12.) / 3.).max(0.);
+        Rect::new(
+            bounds.x + (index % 3) as f32 * (width + 6.),
+            bounds.y + (index / 3) as f32 * 32.,
+            width,
+            27.,
+        )
+    }
+
+    pub(crate) fn render_grid(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+        let labels = ["Lock", "Log out", "Suspend", "Reboot", "Shut down"];
+        for (i, label) in labels.into_iter().enumerate() {
+            let cell = Self::grid_cell(bounds, i);
+            render_utils::fill_rounded_rect(canvas, cell, [46, 62, 93, 255], 5.);
+            render_utils::draw_text_centered(
+                canvas,
+                label,
+                cell,
+                &theme.fonts.family,
+                12.,
+                theme.colors.foreground,
+            );
+        }
+    }
+
+    pub(crate) fn handle_grid(
+        &self,
+        point: hyprdeck_core::Point,
+        bounds: Rect,
+    ) -> PopupEventResult {
+        for index in 0..self.items.len() {
+            if Self::grid_cell(bounds, index).contains(point) {
+                return self.action(index);
+            }
+        }
+        PopupEventResult::Ignored
     }
 }
 
@@ -325,14 +381,7 @@ impl PopupContent for PowerPopup {
                 let index = (relative_y / ITEM_HEIGHT) as usize;
                 let in_bounds = *x >= bounds.x && *x < bounds.x + bounds.width && relative_y >= 0.0;
                 if in_bounds && index < self.items.len() {
-                    let cmd = &self.items[index].command;
-                    let parts: Vec<&str> = cmd.split_whitespace().collect();
-                    if let Some((program, args)) = parts.split_first() {
-                        return PopupEventResult::Action(Action::Exec {
-                            command: program.to_string(),
-                            args: args.iter().map(|s| s.to_string()).collect(),
-                        });
-                    }
+                    return self.action(index);
                 }
                 PopupEventResult::Ignored
             }

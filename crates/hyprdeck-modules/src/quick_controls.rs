@@ -42,6 +42,14 @@ impl Section {
         self as usize
     }
 
+    fn compact_height(self) -> f32 {
+        match self {
+            Self::Sound => 76.,
+            Self::Network => 58.,
+            Self::Power => 104.,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Sound => "Sound",
@@ -62,7 +70,10 @@ pub struct QuickControlsConfig {
 impl Default for QuickControlsConfig {
     fn default() -> Self {
         Self {
-            sound: Default::default(),
+            sound: crate::sound::SoundConfig {
+                show_mixer: true,
+                ..Default::default()
+            },
             // Match the standalone module’s serde default, not the derived zero interval.
             network: crate::network::NetworkConfig {
                 poll_secs: 5,
@@ -121,7 +132,9 @@ fn save_order(path: &Path, order: &[Section; 3]) -> io::Result<()> {
     result
 }
 
-type LiveNetwork = Arc<Mutex<Option<Box<dyn PopupContent>>>>;
+use crate::{network::NetworkSummary, power::PowerPopup, sound::SoundPopup};
+
+type LiveNetwork = Arc<Mutex<Option<(NetworkSummary, Box<dyn PopupContent>)>>>;
 
 pub struct QuickControls {
     sound: SoundModule,
@@ -155,7 +168,10 @@ impl PanelModule for QuickControls {
         if self.network.update(ctx)
             && let Ok(mut latest) = self.live_network.lock()
         {
-            *latest = self.network.popup_content();
+            *latest = self
+                .network
+                .popup_content()
+                .map(|popup| (self.network.compact_snapshot(), popup));
         }
         false
     }
@@ -202,6 +218,9 @@ impl PanelModule for QuickControls {
                 self.power.popup_content()?,
             ],
             Arc::clone(&self.live_network),
+            self.sound.popup(),
+            self.network.compact_snapshot(),
+            self.power.popup(),
             state_file(),
         )))
     }
@@ -225,6 +244,9 @@ struct ControlsDrawer {
     expanded: [bool; 3],
     children: [Box<dyn PopupContent>; 3],
     live_network: LiveNetwork,
+    compact_sound: SoundPopup,
+    network_summary: NetworkSummary,
+    compact_power: PowerPopup,
     editing: bool,
     drag: Option<Drag>,
     child_grab: Option<Section>,
@@ -239,13 +261,19 @@ impl ControlsDrawer {
     fn new(
         children: [Box<dyn PopupContent>; 3],
         live_network: LiveNetwork,
+        compact_sound: SoundPopup,
+        network_summary: NetworkSummary,
+        compact_power: PowerPopup,
         path: Option<PathBuf>,
     ) -> Self {
         Self {
             order: load_order(path.as_deref()),
-            expanded: [true, false, false],
+            expanded: [false; 3],
             children,
             live_network,
+            compact_sound,
+            network_summary,
+            compact_power,
             editing: false,
             drag: None,
             child_grab: None,
@@ -268,16 +296,21 @@ impl ControlsDrawer {
             .order
             .iter()
             .map(|&section| {
-                let header = Rect::new(MARGIN, y, width, ROW);
+                let height = if self.editing {
+                    ROW
+                } else {
+                    section.compact_height()
+                };
+                let header = Rect::new(MARGIN, y, width, height);
                 let body = (self.expanded[section.index()] && !self.editing).then(|| {
                     Rect::new(
                         MARGIN + 8.,
-                        y + ROW,
+                        y + height,
                         (width - 16.).max(0.),
                         self.children[section.index()].desired_size(theme).height,
                     )
                 });
-                y += ROW + body.map_or(0., |r| r.height + 8.) + GAP;
+                y += height + body.map_or(0., |r| r.height + 8.) + GAP;
                 CardLayout {
                     section,
                     header,
@@ -306,6 +339,89 @@ impl ControlsDrawer {
             .iter()
             .find(|row| row.header.contains(point))
             .map(|row| row.section)
+    }
+
+    fn compact_icon(h: Rect) -> Rect {
+        Rect::new(h.x + 12., h.y + (h.height - 24.) * 0.5, 24., 24.)
+    }
+
+    fn compact_slider(h: Rect) -> Rect {
+        Rect::new(h.x + 50., h.y + 42., (h.width - 124.).max(1.), 26.)
+    }
+
+    fn power_grid(h: Rect) -> Rect {
+        Rect::new(h.x + 50., h.y + 34., (h.width - 64.).max(0.), 61.)
+    }
+
+    fn compact_action(&mut self, event: &InputEvent, x: f32, y: f32) -> PopupEventResult {
+        if self.editing || (y < HEADER && !self.compact_sound.is_dragging()) {
+            return PopupEventResult::Ignored;
+        }
+        let y = y - HEADER;
+        let point = Point::new(x, y);
+        let local = match *event {
+            InputEvent::MousePress { button, .. } => InputEvent::MousePress { x, y, button },
+            InputEvent::MouseMove { .. } => InputEvent::MouseMove { x, y },
+            InputEvent::MouseRelease { button, .. } => InputEvent::MouseRelease { x, y, button },
+            _ => return PopupEventResult::Ignored,
+        };
+        for row in self.layout.borrow().iter() {
+            let h = row.header;
+            if row.section == Section::Sound
+                && (self.compact_sound.is_dragging() || h.contains(point))
+            {
+                let response = self.compact_sound.handle_compact(
+                    &local,
+                    Self::compact_icon(h),
+                    Self::compact_slider(h),
+                );
+                return response;
+            }
+            if row.section == Section::Power
+                && h.contains(point)
+                && matches!(
+                    local,
+                    InputEvent::MousePress {
+                        button: MouseButton::Left,
+                        ..
+                    }
+                )
+            {
+                return self.compact_power.handle_grid(point, Self::power_grid(h));
+            }
+        }
+        PopupEventResult::Ignored
+    }
+
+    fn render_compact_row(&self, list: &mut Pixmap, theme: &ThemeContext, row: &CardLayout) {
+        let h = row.header;
+        let font = &theme.fonts.family;
+        let title = Rect::new(h.x + 50., h.y + 4., (h.width - 100.).max(0.), 28.);
+        let icon = Self::compact_icon(h);
+        draw::draw_text(list, row.section.label(), title, font, 17., TEXT);
+        match row.section {
+            Section::Sound => {
+                let slider = Self::compact_slider(h);
+                self.compact_sound.render_compact(
+                    list,
+                    theme,
+                    icon,
+                    slider,
+                    Rect::new(slider.x + slider.width + 4., slider.y, 55., slider.height),
+                );
+            }
+            Section::Network => self.network_summary.render(
+                list,
+                theme,
+                icon,
+                Rect::new(h.x + 50., h.y + 31., (h.width - 64.).max(0.), 22.),
+            ),
+            Section::Power => {
+                draw::draw_text_centered(list, "⏻", icon, font, 21., CYAN);
+                self.compact_power
+                    .render_grid(list, theme, Self::power_grid(h));
+            }
+        }
     }
 
     fn reorder(&mut self, from: Section, to: Section) -> bool {
@@ -446,15 +562,18 @@ impl PopupContent for ControlsDrawer {
                 if target { [34, 82, 110, 245] } else { CARD },
                 8.,
             );
-            let header_text = Rect::new(h.x + 14., h.y, (h.width - 56.).max(0.), ROW);
-            draw::draw_text(
-                &mut list,
-                row.section.label(),
-                header_text,
-                font,
-                17.,
-                if moving { CYAN } else { TEXT },
-            );
+            if self.editing {
+                draw::draw_text(
+                    &mut list,
+                    row.section.label(),
+                    Rect::new(h.x + 14., h.y, (h.width - 56.).max(0.), ROW),
+                    font,
+                    17.,
+                    if moving { CYAN } else { TEXT },
+                );
+            } else {
+                self.render_compact_row(&mut list, theme, row);
+            }
             let icon = if self.editing {
                 "≡"
             } else if row.body.is_some() {
@@ -465,7 +584,12 @@ impl PopupContent for ControlsDrawer {
             draw::draw_text_centered(
                 &mut list,
                 icon,
-                Rect::new(h.x + h.width - 40., h.y, 34., ROW),
+                Rect::new(
+                    h.x + h.width - 40.,
+                    h.y,
+                    34.,
+                    if self.editing { ROW } else { 36. },
+                ),
                 font,
                 21.,
                 CYAN,
@@ -524,6 +648,10 @@ impl PopupContent for ControlsDrawer {
                     self.scroll = 0.;
                     return PopupEventResult::Handled;
                 }
+                let compact = self.compact_action(event, x, y);
+                if !matches!(compact, PopupEventResult::Ignored) {
+                    return compact;
+                }
                 if y >= HEADER
                     && let Some(section) = self.hovered_section(x, y)
                 {
@@ -533,6 +661,13 @@ impl PopupContent for ControlsDrawer {
                             over: section,
                         });
                     } else {
+                        let title_clicked =
+                            self.layout.borrow().iter().any(|row| {
+                                row.section == section && y - HEADER < row.header.y + 36.
+                            });
+                        if !title_clicked {
+                            return PopupEventResult::Ignored;
+                        }
                         self.expanded[section.index()] = !self.expanded[section.index()];
                     }
                     return PopupEventResult::Handled;
@@ -562,7 +697,14 @@ impl PopupContent for ControlsDrawer {
             }
             InputEvent::MouseMove { x, y }
             | InputEvent::MouseRelease { x, y, .. }
-            | InputEvent::MousePress { x, y, .. } => self.forward(event, x, y),
+            | InputEvent::MousePress { x, y, .. } => {
+                let compact = self.compact_action(event, x, y);
+                if matches!(compact, PopupEventResult::Ignored) {
+                    self.forward(event, x, y)
+                } else {
+                    compact
+                }
+            }
             InputEvent::Scroll { dy, .. } if dy.is_finite() && !self.editing => {
                 self.scroll = (self.scroll + dy.signum() * 48.).clamp(0., *self.limit.borrow());
                 PopupEventResult::Handled
@@ -572,12 +714,13 @@ impl PopupContent for ControlsDrawer {
     }
 
     fn update(&mut self) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.compact_sound.update() && !self.editing;
         if let Ok(mut latest) = self.live_network.try_lock()
-            && let Some(content) = latest.take()
+            && let Some((summary, content)) = latest.take()
         {
             self.children[Section::Network.index()] = content;
-            dirty = self.expanded[Section::Network.index()];
+            self.network_summary = summary;
+            dirty |= !self.editing;
         }
         for section in Section::ALL {
             if self.children[section.index()].update()
@@ -591,7 +734,7 @@ impl PopupContent for ControlsDrawer {
     }
 
     fn is_dragging(&self) -> bool {
-        self.drag.is_some() || self.child_grab.is_some()
+        self.drag.is_some() || self.child_grab.is_some() || self.compact_sound.is_dragging()
     }
 }
 
@@ -646,6 +789,9 @@ mod tests {
                     module.power.popup_content().unwrap(),
                 ],
                 Arc::default(),
+                module.sound.popup(),
+                module.network.compact_snapshot(),
+                module.power.popup(),
                 Some(file.clone()),
             )
         };
@@ -701,11 +847,29 @@ lock = "fixture-lock --test"
                 module.power.popup_content().unwrap(),
             ],
             Arc::default(),
+            module.sound.popup(),
+            module.network.compact_snapshot(),
+            module.power.popup(),
             None,
         );
         let mut pixmap = Pixmap::new(412, 600).unwrap();
         let bounds = Rect::new(0., 0., 412., 600.);
         let theme = theme();
+        drawer.render(&mut pixmap, &theme, bounds);
+        let h = drawer
+            .layout
+            .borrow()
+            .iter()
+            .find(|r| r.section == Section::Power)
+            .unwrap()
+            .header;
+        let grid = ControlsDrawer::power_grid(h);
+        assert!(
+            matches!(drawer.handle_event(&press(grid.x + 15., HEADER + grid.y + 10.), bounds),
+                PopupEventResult::Action(hyprdeck_core::Action::Exec { command, args })
+                    if command == "fixture-lock" && args == ["--test"],
+            )
+        );
         drawer.expanded = [false, true, true];
         drawer.render(&mut pixmap, &theme, bounds);
         let body = drawer

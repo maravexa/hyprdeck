@@ -621,12 +621,18 @@ impl PanelModule for SoundModule {
     }
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
+        Some(Box::new(self.popup()))
+    }
+}
+
+impl SoundModule {
+    pub(crate) fn popup(&self) -> SoundPopup {
         let (state, revision) = self
             .shared
             .lock()
             .map(|shared| (shared.state.clone(), shared.revision))
             .unwrap_or_else(|_| (self.state.clone(), 0));
-        Some(Box::new(SoundPopup {
+        SoundPopup {
             state: state.clone(),
             last_revision: revision,
             slider_value: state.volume_percent as f32 / 100.0,
@@ -637,7 +643,7 @@ impl PanelModule for SoundModule {
             show_input: self.config.show_input,
             show_applications: self.config.show_applications,
             max_applications: self.config.max_applications.max(1),
-        }))
+        }
     }
 }
 
@@ -1021,6 +1027,100 @@ impl PopupContent for SoundPopup {
 }
 
 impl SoundPopup {
+    pub(crate) fn compact_available(&self) -> bool {
+        !self.state.backend_name.is_empty()
+    }
+
+    pub(crate) fn render_compact(
+        &self,
+        canvas: &mut Pixmap,
+        theme: &ThemeContext,
+        icon: Rect,
+        slider: Rect,
+        label: Rect,
+    ) {
+        let ready = self.compact_available();
+        let muted = !ready || self.state.muted;
+        let accent = if ready {
+            [106, 222, 250, 255]
+        } else {
+            [138, 151, 173, 255]
+        };
+        render_utils::draw_speaker_icon(canvas, icon, accent, self.state.volume_percent, muted);
+        let center = slider.y + slider.height * 0.5;
+        let track = Rect::new(slider.x, center - 2.5, slider.width, 5.);
+        render_utils::fill_rounded_rect(canvas, track, [69, 85, 110, 255], 2.5);
+        if ready {
+            let frac = (self.slider_value / 1.5).clamp(0., 1.);
+            render_utils::fill_rounded_rect(
+                canvas,
+                Rect::new(track.x, track.y, track.width * frac, track.height),
+                accent,
+                2.5,
+            );
+            render_utils::fill_circle(
+                canvas,
+                Point::new(track.x + track.width * frac, center),
+                6.,
+                accent,
+            );
+        }
+        let value = if !ready {
+            "N/A".into()
+        } else if muted {
+            "Muted".into()
+        } else {
+            format!("{}%", self.state.volume_percent)
+        };
+        render_utils::draw_text_centered(canvas, &value, label, &theme.fonts.family, 12., accent);
+    }
+
+    pub(crate) fn handle_compact(
+        &mut self,
+        event: &InputEvent,
+        icon: Rect,
+        slider: Rect,
+    ) -> PopupEventResult {
+        if !self.compact_available() {
+            return PopupEventResult::Ignored;
+        }
+        match *event {
+            InputEvent::MousePress {
+                x,
+                y,
+                button: MouseButton::Left,
+            } if slider.contains(Point::new(x, y)) => {
+                self.slider_dragging = true;
+                self.update_slider_from_x(x, slider.x, slider.width);
+                self.enqueue_volume();
+                PopupEventResult::Handled
+            }
+            InputEvent::MousePress {
+                x,
+                y,
+                button: MouseButton::Left,
+            } if icon.contains(Point::new(x, y)) => {
+                if let Ok(mut shared) = self.shared.lock() {
+                    shared.enqueue(AudioMutation::ToggleOutputMute);
+                }
+                PopupEventResult::Handled
+            }
+            InputEvent::MouseMove { x, .. } if self.slider_dragging => {
+                self.update_slider_from_x(x, slider.x, slider.width);
+                self.enqueue_volume();
+                PopupEventResult::Handled
+            }
+            InputEvent::MouseRelease {
+                button: MouseButton::Left,
+                ..
+            } if self.slider_dragging => {
+                self.slider_dragging = false;
+                PopupEventResult::Handled
+            }
+            _ => PopupEventResult::Ignored,
+        }
+    }
+
     fn update_slider_from_x(&mut self, x: f32, bounds_x: f32, bounds_width: f32) {
         let relative = ((x - bounds_x) / bounds_width).clamp(0.0, 1.0);
         self.slider_value = relative * 1.5; // 0–150%

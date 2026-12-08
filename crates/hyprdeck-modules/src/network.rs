@@ -43,6 +43,7 @@ fn default_poll_secs() -> u64 {
 #[derive(Debug, Default, Clone, PartialEq)]
 struct NetworkSnapshot {
     is_connected: bool,
+    link_known: bool,
     is_wireless: bool,
     interface_name: String,
     ip_address: Option<String>,
@@ -79,6 +80,10 @@ impl NetworkModule {
             None => true,
             Some(t) => t.elapsed() >= Duration::from_secs(self.config.poll_secs),
         }
+    }
+
+    pub(crate) fn compact_snapshot(&self) -> NetworkSummary {
+        NetworkSummary(self.snapshot.clone())
     }
 
     /// Build the right-half readout string for verbose display mode.
@@ -130,11 +135,15 @@ impl PanelModule for NetworkModule {
                 .cloned()
                 .unwrap_or_else(|| poll_interface(name))
         } else {
-            new_all
-                .iter()
-                .find(|s| s.is_wireless)
-                .or_else(|| new_all.first())
-                .cloned()
+            default_route_interface()
+                .map(|name| {
+                    new_all
+                        .iter()
+                        .find(|s| s.interface_name == name)
+                        .cloned()
+                        .unwrap_or_else(|| poll_interface(&name))
+                })
+                .or_else(|| new_all.first().cloned())
                 .unwrap_or_default()
         };
 
@@ -259,11 +268,104 @@ pub fn format_link_speed(mbps: u64) -> String {
 
 // ── System polling ────────────────────────────────────────────────────────────
 
+/// A summary of the same monitored link shown by the full Network popup.
+#[derive(Clone, Default)]
+pub(crate) struct NetworkSummary(NetworkSnapshot);
+
+impl NetworkSummary {
+    pub(crate) fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, icon: Rect, text: Rect) {
+        let status = &self.0;
+        let color = if !status.link_known {
+            [146, 159, 178, 255]
+        } else if status.is_connected && status.ip_address.is_some() {
+            [109, 237, 157, 255]
+        } else {
+            [255, 125, 133, 255]
+        };
+        if status.is_wireless {
+            draw_wifi_icon(canvas, icon, color, status.signal_dbm);
+        } else {
+            draw_ethernet_icon(canvas, icon, color);
+        }
+        let summary = match (
+            status.interface_name.as_str(),
+            status.is_connected,
+            status.ip_address.as_deref(),
+        ) {
+            ("", _, _) => "Unavailable".to_owned(),
+            (name, _, _) if !status.link_known => format!("{name}  ·  Unavailable"),
+            (name, true, Some(ip)) => format!("{name}  ·  {ip}"),
+            (name, true, None) => format!("{name}  ·  No IP address"),
+            (name, false, _) => format!("{name}  ·  Link down"),
+        };
+        render_utils::draw_text_ellipsis(canvas, &summary, text, &theme.fonts.family, 13., color);
+    }
+}
+
+fn default_route_interface() -> Option<String> {
+    std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .as_deref()
+        .and_then(default_ipv4_iface)
+        .or_else(|| {
+            let table = std::fs::read_to_string("/proc/net/ipv6_route").ok()?;
+            table
+                .lines()
+                .filter_map(|line| {
+                    let columns: Vec<_> = line.split_whitespace().collect();
+                    let [dest, length, src, src_length, _, metric, _, _, flags, name] =
+                        columns.as_slice()
+                    else {
+                        return None;
+                    };
+                    let flags = u32::from_str_radix(flags, 16).ok()?;
+                    if *name == "lo"
+                        || *length != "00"
+                        || *src_length != "00"
+                        || !dest.bytes().all(|b| b == b'0')
+                        || !src.bytes().all(|b| b == b'0')
+                        || flags & 1 == 0
+                        || flags & 0x200 != 0
+                    {
+                        return None;
+                    }
+                    Some((u32::from_str_radix(metric, 16).ok()?, (*name).to_owned()))
+                })
+                .min()
+                .map(|(_, name)| name)
+        })
+}
+
+fn default_ipv4_iface(table: &str) -> Option<String> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?;
+            if name == "lo" || fields.next()? != "00000000" {
+                return None;
+            }
+            fields.next()?; // gateway
+            let flags = u32::from_str_radix(fields.next()?, 16).ok()?;
+            if flags & 1 == 0 || flags & 0x200 != 0 {
+                return None;
+            }
+            let metric = fields.nth(2)?.parse::<u64>().ok()?;
+            if fields.next()? != "00000000" {
+                return None;
+            } // mask
+            Some((metric, name))
+        })
+        .min()
+        .map(|(_, name)| name.to_owned())
+}
+
 fn poll_interface(iface: &str) -> NetworkSnapshot {
     let state_path = format!("/sys/class/net/{iface}/operstate");
-    let is_connected = std::fs::read_to_string(&state_path)
-        .map(|s| s.trim() == "up")
-        .unwrap_or(false);
+    let state = std::fs::read_to_string(&state_path).ok();
+    let is_connected = state
+        .as_deref()
+        .is_some_and(|s| matches!(s.trim(), "up" | "unknown"));
 
     let is_wireless = std::path::Path::new(&format!("/sys/class/net/{iface}/wireless")).exists();
 
@@ -284,6 +386,7 @@ fn poll_interface(iface: &str) -> NetworkSnapshot {
 
     NetworkSnapshot {
         is_connected,
+        link_known: state.is_some(),
         is_wireless,
         interface_name: iface.to_owned(),
         ip_address,
@@ -316,28 +419,27 @@ fn poll_all_active_interfaces() -> Vec<NetworkSnapshot> {
 }
 
 fn get_ip(iface: &str) -> Option<String> {
-    match nix::ifaddrs::getifaddrs() {
-        Ok(addrs) => {
-            for addr in addrs {
-                if addr.interface_name != iface {
-                    continue;
-                }
-                if let Some(sa) = addr.address
-                    && let Some(sin) = sa.as_sockaddr_in()
-                {
-                    let ip = sin.ip();
-                    if !ip.is_loopback() && !ip.is_unspecified() {
-                        return Some(ip.to_string());
-                    }
+    let mut ipv6 = None;
+    for addr in nix::ifaddrs::getifaddrs().ok()? {
+        if addr.interface_name != iface {
+            continue;
+        }
+        if let Some(sa) = addr.address {
+            if let Some(sin) = sa.as_sockaddr_in() {
+                let ip = sin.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    return Some(ip.to_string());
                 }
             }
-            None
-        }
-        Err(e) => {
-            tracing::debug!("getifaddrs failed: {e}");
-            None
+            if let Some(sin) = sa.as_sockaddr_in6() {
+                let ip = sin.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_unicast_link_local() {
+                    ipv6 = Some(ip.to_string());
+                }
+            }
         }
     }
+    ipv6
 }
 
 /// Parse `/proc/net/wireless` to find the signal level (dBm) for `iface`.
@@ -672,6 +774,18 @@ impl PopupContent for NetworkPopup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_route_prefers_lowest_metric_and_ignores_rejected_routes() {
+        let routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask
+eth0 00000000 04030201 0003 0 0 220 00000000
+wlan0 00000000 04030201 0003 0 0 100 00000000
+bad 00000000 04030201 0203 0 0 1 00000000
+not_default 00000000 04030201 0003 0 0 5 FFFFFF00
+lo 00000000 04030201 0003 0 0 1 00000000";
+        assert_eq!(super::default_ipv4_iface(routes).as_deref(), Some("wlan0"));
+        assert!(super::default_ipv4_iface("not a valid row").is_none());
+    }
+
     use super::*;
     use hyprdeck_core::HyprState;
 

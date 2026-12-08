@@ -145,7 +145,9 @@ history is available only for notifications HyprDeck receives.
 ### Quick Controls drawer
 
 The Classic GNOME top bar groups Sound, Network, and Power under one
-hamburger icon. Click a section to show its controls. **Unlock** collapses the
+hamburger icon. Read the default interface and address, adjust or mute the
+master output, or use the compact power buttons without expanding a card.
+Click a section title to reveal its detailed view. **Unlock** collapses the
 sections so you can drag a heading to change its order. The order is saved
 locally and the drawer always opens locked. Use the hamburger or Escape to
 close it. Existing `[modules.sound]`, `[modules.network]`, and

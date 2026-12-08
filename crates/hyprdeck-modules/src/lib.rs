@@ -8,6 +8,7 @@ pub mod menu;
 pub mod network;
 pub mod notification_drawer;
 pub mod power;
+pub mod quick_controls;
 pub mod render_utils;
 pub mod shell;
 pub mod sound;
@@ -37,6 +38,10 @@ pub fn create_module(id: &str, config: toml::Value) -> Option<Box<dyn hyprdeck_c
     match id {
         notification_drawer::ID => {
             Some(Box::new(notification_drawer::NotificationWidget::default()))
+        }
+        quick_controls::ID => {
+            let cfg = parse_module_config::<quick_controls::QuickControlsConfig>(id, config);
+            Some(Box::new(quick_controls::QuickControls::new(cfg)))
         }
         "calendar" => {
             let cfg = parse_module_config::<calendar::CalendarConfig>(id, config);
@@ -128,6 +133,7 @@ pub fn builtin_module_ids() -> &'static [&'static str] {
         "network",
         notification_drawer::ID,
         "power",
+        quick_controls::ID,
         "shell",
         "sound",
         "weather",
@@ -232,7 +238,7 @@ mod tests {
     #[test]
     fn available_modules_matches_registry() {
         let ids = builtin_module_ids();
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 15);
         for id in ids {
             assert!(
                 create_module(id, empty_config()).is_some(),

@@ -244,6 +244,20 @@ impl App {
                     .module_config(id)
                     .cloned()
                     .unwrap_or(toml::Value::Table(toml::map::Map::new()));
+                // Quick Controls hosts the same three modules. Carry their existing
+                // module tables into the factory without rewriting user config.
+                let config = if id.as_str() == "quick_controls"
+                    && let toml::Value::Table(mut table) = config
+                {
+                    for section in ["sound", "network", "power"] {
+                        if let Some(existing) = self.config.module_config(section) {
+                            table.insert(section.into(), existing.clone());
+                        }
+                    }
+                    toml::Value::Table(table)
+                } else {
+                    config
+                };
                 factory(id, config)
             })
             .collect();

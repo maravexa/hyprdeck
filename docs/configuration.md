@@ -141,3 +141,13 @@ process restart, and normal reboot without replaying old toasts. The oldest
 entries are removed at the limit. Other themes can add `notification_history`
 to a panel's module list. This is not a second notification daemon; application
 history is available only for notifications HyprDeck receives.
+
+### Quick Controls drawer
+
+The Classic GNOME top bar groups Sound, Network, and Power under one
+hamburger icon. Click a section to show its controls. **Unlock** collapses the
+sections so you can drag a heading to change its order. The order is saved
+locally and the drawer always opens locked. Use the hamburger or Escape to
+close it. Existing `[modules.sound]`, `[modules.network]`, and
+`[modules.power]` settings carry into the drawer. Other layouts can opt in by
+replacing those top-panel modules with `quick_controls`.

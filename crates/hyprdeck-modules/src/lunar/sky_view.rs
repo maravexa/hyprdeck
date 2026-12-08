@@ -244,6 +244,8 @@ impl LunarPopup {
         }
         // Use the physical rise/set estimate for markers; its small refraction
         // offset from the geometric baseline is not resolvable at this scale.
+        let mut label_right = [f32::NEG_INFINITY; 2];
+        let mut hidden = [false; 2];
         for evt in &track.crossings {
             let f = track.fraction(evt.utc);
             let pos = plot(f, 0.);
@@ -284,6 +286,33 @@ impl LunarPopup {
                     1.5,
                 );
             }
+            let (row, y, glyph) = match evt.kind {
+                CrossingKind::Rise => (0, 76., "↑"),
+                CrossingKind::Set => (1, 106., "↓"),
+            };
+            let label = format!("{glyph} {}", track.event_clock(evt.utc));
+            let label_width = 48.;
+            let label_x = (pos.x - label_width / 2.).clamp(left, right - label_width);
+            if label_x >= label_right[row] + 2. {
+                render_utils::fill_rounded_rect(
+                    pm,
+                    Rect::new(label_x, b.y + y, label_width, 17.),
+                    MIDNIGHT,
+                    4.,
+                );
+                text(
+                    pm,
+                    &label,
+                    label_x - b.x + 4.,
+                    y,
+                    label_width - 5.,
+                    10.,
+                    color,
+                );
+                label_right[row] = label_x + label_width;
+            } else {
+                hidden[row] = true;
+            }
         }
         let mark = plot(track.fraction(track.minute * 60), pos.alt);
         line(pm, pt(mark.x, b.y + 59.), pt(mark.x, b.y + 144.), GRID, 1.);
@@ -304,8 +333,15 @@ impl LunarPopup {
                 format!("{label} {}", times.collect::<Vec<_>>().join(" / "))
             }
         };
-        let first = event_label(CrossingKind::Rise, "Rise");
-        let second = event_label(CrossingKind::Set, "Set");
+        let summary = |row, kind, label| {
+            if hidden[row] || !track.crossings.iter().any(|e| e.kind == kind) {
+                event_label(kind, label)
+            } else {
+                String::new()
+            }
+        };
+        let first = summary(0, CrossingKind::Rise, "Rise");
+        let second = summary(1, CrossingKind::Set, "Set");
         text(pm, &first, 6., 178., (b.width - 112.) / 2., 12., CYAN);
         text(
             pm,

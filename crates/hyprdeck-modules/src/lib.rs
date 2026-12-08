@@ -405,6 +405,52 @@ mod popup_density_regression {
     }
 
     #[test]
+    fn grouped_calendar_draws_an_edge_to_edge_grid_on_both_buffer_scales() {
+        let theme = test_theme();
+        let make = |id| {
+            let mut table = toml::map::Map::new();
+            table.insert("_time_details_group".to_owned(), toml::Value::Boolean(true));
+            create_module(id, toml::Value::Table(table)).unwrap()
+        };
+        let modules: Vec<_> = ["clock", "calendar", "lunar"]
+            .into_iter()
+            .map(make)
+            .collect();
+        let calendar = modules[1].popup_content().unwrap().desired_size(&theme);
+        let standalone = create_module("calendar", toml::Value::Table(Default::default()))
+            .unwrap()
+            .popup_content()
+            .unwrap()
+            .desired_size(&theme);
+        assert!(calendar.height - standalone.height >= 36.);
+
+        for scale in [1_u32, 2] {
+            let mut popup = PopupState::new();
+            popup.open(
+                time_details::ID.into(),
+                modules[1].grouped_popup_content(&modules).unwrap(),
+            );
+            popup.set_buffer_scale(scale as i32);
+            let mut pixels = Pixmap::new(412 * scale, 680 * scale).unwrap();
+            popup.render(&mut pixels, &theme, Rect::new(0., 0., 412., 680.));
+            // The weekday separator should cross both outer day columns, not
+            // just the width of the smaller standalone calendar in the center.
+            let y = (300..330).find(|&y| {
+                let lit = |x| {
+                    let mark = pixels.pixel(x * scale, y * scale).unwrap();
+                    let above = pixels.pixel(x * scale, (y - 3) * scale).unwrap();
+                    mark.red() > above.red() + 8
+                };
+                lit(34) && lit(377)
+            });
+            assert!(
+                y.is_some(),
+                "full-width calendar separator missing at {scale}x"
+            );
+        }
+    }
+
+    #[test]
     fn builtins_rasterize_at_native_output_density_without_changing_logical_size() {
         let theme = test_theme();
         for id in ["calendar", "clock", "power", "sound", "network", "lunar"] {

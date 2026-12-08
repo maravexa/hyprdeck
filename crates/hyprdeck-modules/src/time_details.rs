@@ -1,4 +1,4 @@
-//! One time-details sidebar built from the three live bar modules.
+//! One time-details sidebar built from the three live bar modules and Sol.
 
 use std::cell::{Cell, RefCell};
 
@@ -11,7 +11,7 @@ use crate::render_utils as draw;
 
 pub const ID: &str = "time_details";
 const MODULE_IDS: [&str; 3] = ["clock", "calendar", "lunar"];
-const LABELS: [&str; 3] = ["Clock", "Calendar", "Luna"];
+const LABELS: [&str; 4] = ["Clock", "Calendar", "Luna", "Sol"];
 const BG: [u8; 4] = [11, 21, 43, 235];
 const CARD: [u8; 4] = [29, 42, 66, 235];
 const TEXT: [u8; 4] = [229, 239, 255, 255];
@@ -77,6 +77,10 @@ impl PanelModule for TimeTrigger {
         Some(ID)
     }
 
+    fn supplementary_popup_content(&self, id: &str) -> Option<Box<dyn PopupContent>> {
+        self.0.supplementary_popup_content(id)
+    }
+
     fn grouped_popup_content(
         &self,
         modules: &[Box<dyn PanelModule>],
@@ -84,15 +88,20 @@ impl PanelModule for TimeTrigger {
         let find = |id| {
             modules
                 .iter()
-                .find(|module| module.id() == id && module.popup_group() == Some(ID))?
-                .popup_content()
+                .find(|module| module.id() == id && module.popup_group() == Some(ID))
         };
-        match (find("calendar"), find("clock"), find("lunar")) {
-            (Some(calendar), Some(clock), Some(luna)) => {
-                Some(Box::new(TimeDetails::new([clock, calendar, luna])))
-            }
-            _ => self.0.popup_content(),
-        }
+        let content = |id| find(id)?.popup_content();
+        let (Some(clock), Some(calendar), Some(luna)) =
+            (content("clock"), content("calendar"), find("lunar"))
+        else {
+            return self.0.popup_content();
+        };
+        let Some(moon) = luna.popup_content() else {
+            return self.0.popup_content();
+        };
+        let mut children = vec![clock, calendar, moon];
+        children.extend(luna.supplementary_popup_content("sol"));
+        Some(Box::new(TimeDetails::new(children)))
     }
 }
 
@@ -103,14 +112,14 @@ struct Section {
 }
 
 struct TimeDetails {
-    children: [Box<dyn PopupContent>; 3],
+    children: Vec<Box<dyn PopupContent>>,
     scroll: Cell<f32>,
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
 }
 
 impl TimeDetails {
-    fn new(children: [Box<dyn PopupContent>; 3]) -> Self {
+    fn new(children: Vec<Box<dyn PopupContent>>) -> Self {
         Self {
             children,
             scroll: Cell::new(0.),
@@ -119,25 +128,29 @@ impl TimeDetails {
         }
     }
 
-    fn layout(&self, theme: &ThemeContext, width: f32, viewport: f32) -> [Section; 3] {
+    fn layout(&self, theme: &ThemeContext, width: f32, viewport: f32) -> Vec<Section> {
         let mut y = MARGIN;
-        let mut sections = self.children.each_ref().map(|child| {
-            let content = child.desired_size(theme);
-            let card = Rect::new(
-                MARGIN,
-                y,
-                (width - 2. * MARGIN).max(0.),
-                CARD_TITLE + content.height + INSET,
-            );
-            let body = Rect::new(
-                card.x + INSET,
-                card.y + CARD_TITLE,
-                (card.width - 2. * INSET).max(0.),
-                content.height,
-            );
-            y += card.height + GAP;
-            Section { card, body }
-        });
+        let mut sections: Vec<Section> = self
+            .children
+            .iter()
+            .map(|child| {
+                let content = child.desired_size(theme);
+                let card = Rect::new(
+                    MARGIN,
+                    y,
+                    (width - 2. * MARGIN).max(0.),
+                    CARD_TITLE + content.height + INSET,
+                );
+                let body = Rect::new(
+                    card.x + INSET,
+                    card.y + CARD_TITLE,
+                    (card.width - 2. * INSET).max(0.),
+                    content.height,
+                );
+                y += card.height + GAP;
+                Section { card, body }
+            })
+            .collect();
         let limit = (y - GAP + MARGIN - viewport).max(0.);
         self.scroll_limit.set(limit);
         let offset = self.scroll.get().min(limit);
@@ -254,7 +267,7 @@ impl PopupContent for TimeDetails {
                 1.5,
             );
         }
-        self.sections.replace(sections.to_vec());
+        self.sections.replace(sections);
         blit(canvas, &list, 0, top as i32);
     }
 

@@ -220,7 +220,7 @@ impl PanelModule for CalendarModule {
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
         let mut popup = CalendarPopup::new(&self.config.system);
-        popup.fill_width = self.fill_popup_width;
+        popup.set_spacious(self.fill_popup_width);
         Some(Box::new(popup))
     }
 
@@ -462,6 +462,15 @@ impl CalendarPopup {
         Self::for_date(system, Local::now().date_naive())
     }
 
+    fn set_spacious(&mut self, spacious: bool) {
+        self.fill_width = spacious;
+        if spacious {
+            self.config.cell_height = 36.;
+            self.config.title_height = 34.;
+            self.config.header_height = 28.;
+        }
+    }
+
     fn for_date(system: &CalendarSystem, now: NaiveDate) -> Self {
         let (config, rows) = match system {
             CalendarSystem::Gregorian => {
@@ -542,7 +551,7 @@ impl PopupContent for CalendarPopup {
             return false;
         }
         let mut next = Self::for_date(&self.system, today);
-        next.fill_width = self.fill_width;
+        next.set_spacious(self.fill_width);
         *self = next;
         true
     }

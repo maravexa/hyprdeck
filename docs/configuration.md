@@ -153,3 +153,11 @@ locally and the drawer always opens locked. Use the hamburger or Escape to
 close it. Existing `[modules.sound]`, `[modules.network]`, and
 `[modules.power]` settings carry into the drawer. Other layouts can opt in by
 replacing those top-panel modules with `quick_controls`.
+
+### Time Details
+
+Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
+widgets. Click any one to toggle the same right-edge drawer. Its sections are
+Calendar, Clock, and Luna, in that order. Scroll to see lower sections on
+short displays. The GNOME date defaults to a live local `YYYY-MM-DD HH:MM`;
+an explicit `[modules.calendar]` `date_format` still takes precedence.

@@ -41,6 +41,7 @@ impl Default for ClockConfig {
 /// Runtime state for the clock module.
 pub struct ClockModule {
     config: ClockConfig,
+    foreground_override: Option<[u8; 4]>,
     /// Formatted time string cached from the last update tick.
     cached_text: String,
     /// Stable representative string used for width estimation in `desired_size`.
@@ -52,9 +53,16 @@ impl ClockModule {
         let width_sample = make_width_sample(&config.format);
         ClockModule {
             config,
+            foreground_override: None,
             cached_text: String::new(),
             width_sample,
         }
+    }
+
+    pub(crate) fn new_time_details(config: ClockConfig) -> Self {
+        let mut clock = Self::new(config);
+        clock.foreground_override = Some([106, 222, 250, 255]);
+        clock
     }
 }
 
@@ -110,7 +118,7 @@ impl PanelModule for ClockModule {
             bounds,
             font,
             font_size,
-            theme.colors.foreground,
+            self.foreground_override.unwrap_or(theme.colors.foreground),
         );
     }
 

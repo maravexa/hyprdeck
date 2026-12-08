@@ -12,6 +12,7 @@ pub mod quick_controls;
 pub mod render_utils;
 pub mod shell;
 pub mod sound;
+pub mod time_details;
 pub mod weather;
 pub mod window_list;
 pub mod workspaces;
@@ -34,8 +35,17 @@ pub use workspaces::WorkspacesModule;
 ///
 /// Returns `None` if `id` is not recognised.  Each module is responsible for
 /// deserialising its own config section; unrecognised keys are silently ignored.
-pub fn create_module(id: &str, config: toml::Value) -> Option<Box<dyn hyprdeck_core::PanelModule>> {
-    match id {
+pub fn create_module(
+    id: &str,
+    mut config: toml::Value,
+) -> Option<Box<dyn hyprdeck_core::PanelModule>> {
+    let grouped = time_details::is_trigger(id)
+        && config
+            .as_table_mut()
+            .and_then(|table| table.remove("_time_details_group"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let module: Option<Box<dyn hyprdeck_core::PanelModule>> = match id {
         notification_drawer::ID => {
             Some(Box::new(notification_drawer::NotificationWidget::default()))
         }
@@ -45,11 +55,19 @@ pub fn create_module(id: &str, config: toml::Value) -> Option<Box<dyn hyprdeck_c
         }
         "calendar" => {
             let cfg = parse_module_config::<calendar::CalendarConfig>(id, config);
-            Some(Box::new(CalendarModule::new(cfg)))
+            Some(Box::new(if grouped {
+                CalendarModule::new_time_details(cfg)
+            } else {
+                CalendarModule::new(cfg)
+            }))
         }
         "clock" => {
             let cfg = parse_module_config::<clock::ClockConfig>(id, config);
-            Some(Box::new(ClockModule::new(cfg)))
+            Some(Box::new(if grouped {
+                ClockModule::new_time_details(cfg)
+            } else {
+                ClockModule::new(cfg)
+            }))
         }
         "workspaces" => {
             let cfg = parse_module_config::<workspaces::WorkspacesConfig>(id, config);
@@ -99,7 +117,14 @@ pub fn create_module(id: &str, config: toml::Value) -> Option<Box<dyn hyprdeck_c
             tracing::warn!("Unknown module ID: '{}' — skipping", unknown);
             None
         }
-    }
+    };
+    module.map(|module| {
+        if grouped {
+            Box::new(time_details::TimeTrigger::new(module)) as Box<dyn hyprdeck_core::PanelModule>
+        } else {
+            module
+        }
+    })
 }
 
 /// Deserialize a `toml::Value` into a module config struct, falling back to
@@ -268,6 +293,32 @@ mod tests {
         let config = toml::Value::Table(table);
         let module = create_module("clock", config);
         assert!(module.is_some());
+    }
+
+    #[test]
+    fn each_time_trigger_constructs_the_same_sidebar_from_live_siblings() {
+        let ids = ["lunar", "clock", "calendar"];
+        let modules: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let mut config = toml::map::Map::new();
+                config.insert("_time_details_group".into(), toml::Value::Boolean(true));
+                create_module(id, toml::Value::Table(config)).unwrap()
+            })
+            .collect();
+        let theme = icon_theme(26.);
+        for trigger in &modules {
+            assert_eq!(trigger.popup_group(), Some(time_details::ID));
+            let popup = trigger.grouped_popup_content(&modules).unwrap();
+            assert_eq!(popup.presentation_scale(), 1.);
+            assert_eq!(popup.desired_size(&theme).width, 412.);
+        }
+        for id in ids {
+            assert_eq!(
+                create_module(id, empty_config()).unwrap().popup_group(),
+                None
+            );
+        }
     }
 
     #[test]

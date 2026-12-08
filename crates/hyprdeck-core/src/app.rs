@@ -239,6 +239,11 @@ impl App {
             .collect();
 
         let factory = self.module_factory;
+        let group_time_details = self.config.theme == "gnome_classic"
+            && panel_def.edge == Edge::Top
+            && ["calendar", "clock", "lunar"]
+                .iter()
+                .all(|id| panel_def.modules_center.iter().any(|member| member == id));
         let modules: Vec<Box<dyn PanelModule>> = all_ids
             .iter()
             .filter_map(|id| {
@@ -257,6 +262,18 @@ impl App {
                             table.insert(section.into(), existing.clone());
                         }
                     }
+                    toml::Value::Table(table)
+                } else {
+                    config
+                };
+                let config = if group_time_details
+                    && matches!(id.as_str(), "calendar" | "clock" | "lunar")
+                {
+                    let mut table = match config {
+                        toml::Value::Table(table) => table,
+                        _ => toml::map::Map::new(),
+                    };
+                    table.insert("_time_details_group".into(), toml::Value::Boolean(true));
                     toml::Value::Table(table)
                 } else {
                     config

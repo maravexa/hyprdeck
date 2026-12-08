@@ -3,7 +3,7 @@
 //! Supports three display systems: Gregorian (default), Discordian, and Custom.
 //! The popup renders a self-contained month/season grid using the table widget.
 
-use chrono::{Datelike as _, Local, NaiveDate};
+use chrono::{DateTime, Datelike as _, Local, NaiveDate};
 use serde::Deserialize;
 
 use hyprdeck_core::widgets::{CellStyle, TableCell, TableConfig, compute_table_size, draw_table};
@@ -51,7 +51,7 @@ fn default_first_day() -> String {
 /// Runtime state for the calendar / date display module.
 pub struct CalendarModule {
     config: CalendarConfig,
-    /// Cached display string (re-computed only when the date changes).
+    /// Cached display string; explicit time-bearing formats can change within a day.
     display_text: String,
     /// Date at which `display_text` was last computed.
     last_date: Option<NaiveDate>,
@@ -66,6 +66,17 @@ impl CalendarModule {
         }
     }
 
+    pub(crate) fn new_time_details(mut config: CalendarConfig) -> Self {
+        if config
+            .date_format
+            .as_ref()
+            .is_none_or(|format| format.trim().is_empty())
+        {
+            config.date_format = Some("%Y-%m-%d %H:%M".to_owned());
+        }
+        Self::new(config)
+    }
+
     fn panel_font(theme: &ThemeContext) -> (&str, f32) {
         (
             theme
@@ -77,26 +88,27 @@ impl CalendarModule {
         )
     }
 
-    fn compute_display(config: &CalendarConfig, date: NaiveDate) -> String {
-        match config.system {
-            CalendarSystem::Gregorian => {
-                if let Some(fmt) = &config.date_format {
-                    let dt = Local::now();
-                    dt.format(fmt).to_string()
-                } else {
-                    date.format("%A, %B %-d, %Y").to_string()
-                }
-            }
-            CalendarSystem::Discordian => to_discordian(date),
-            CalendarSystem::Custom => {
-                if let Some(fmt) = &config.date_format {
-                    let dt = Local::now();
-                    dt.format(fmt).to_string()
-                } else {
-                    date.format("%Y-%m-%d").to_string()
-                }
+    fn compute_display(config: &CalendarConfig, now: DateTime<Local>) -> String {
+        let date = now.date_naive();
+        if matches!(config.system, CalendarSystem::Discordian) {
+            return to_discordian(date);
+        }
+        if let Some(format) = &config.date_format
+            && !format.trim().is_empty()
+        {
+            let items: Vec<_> = chrono::format::StrftimeItems::new(format).collect();
+            if !items
+                .iter()
+                .any(|item| matches!(item, chrono::format::Item::Error))
+            {
+                return now.format_with_items(items.iter()).to_string();
             }
         }
+        let fallback = match config.system {
+            CalendarSystem::Gregorian => "%A, %B %-d, %Y",
+            _ => "%Y-%m-%d",
+        };
+        date.format(fallback).to_string()
     }
 }
 
@@ -165,10 +177,12 @@ impl PanelModule for CalendarModule {
 
     fn update(&mut self, ctx: &UpdateContext<'_>) -> bool {
         let today = ctx.now.date_naive();
-        if self.last_date == Some(today) {
+        let dynamic = self.config.date_format.is_some()
+            && !matches!(self.config.system, CalendarSystem::Discordian);
+        if !dynamic && self.last_date == Some(today) {
             return false;
         }
-        let new_text = Self::compute_display(&self.config, today);
+        let new_text = Self::compute_display(&self.config, ctx.now);
         self.last_date = Some(today);
         if new_text != self.display_text {
             self.display_text = new_text;
@@ -506,6 +520,35 @@ mod tests {
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn time_details_date_uses_local_minutes_and_preserves_overrides() {
+        use chrono::TimeZone as _;
+        let first = Local
+            .with_ymd_and_hms(2026, 12, 8, 16, 43, 0)
+            .single()
+            .unwrap();
+        let next = first + chrono::Duration::minutes(1);
+        let hypr_state = Default::default();
+        let task = |now| UpdateContext {
+            now,
+            hypr_state: &hypr_state,
+            output_name: "fixture",
+        };
+        let mut module = CalendarModule::new_time_details(CalendarConfig::default());
+        assert!(module.update(&task(first)));
+        assert_eq!(module.display_text, "2026-12-08 16:43");
+        assert!(!module.update(&task(first + chrono::Duration::seconds(1))));
+        assert!(module.update(&task(next)));
+        assert_eq!(module.display_text, "2026-12-08 16:44");
+        let explicit = CalendarConfig {
+            date_format: Some("%d.%m.%Y".into()),
+            ..Default::default()
+        };
+        let mut module = CalendarModule::new_time_details(explicit);
+        assert!(module.update(&task(first)));
+        assert_eq!(module.display_text, "08.12.2026");
     }
 
     // ── Discordian display string ──────────────────────────────────────────────

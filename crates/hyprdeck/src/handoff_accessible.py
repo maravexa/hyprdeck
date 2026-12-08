@@ -283,15 +283,15 @@ class Session:
         count = self.prop(ref, ACTION, "NActions")
         if not 1 <= count <= 12:
             return None
-        actions = self.invoke(ref, ACTION, "GetActions")
-        if len(actions) != count:
-            return None
+        # GetActions may return localized labels (GTK4 does) or omit
+        # disabled actions, shifting indexes. Use the indexed canonical name
+        # reported for the exact DoAction index instead.
         allowed = MENU_ACTIONS if role in (33, 129) else BUTTON_ACTIONS
-        named = [
-            (i, a[0].casefold())
-            for i, a in enumerate(actions)
-            if a[0].casefold() in allowed
-        ]
+        named = []
+        for i in range(count):
+            name = self.invoke(ref, ACTION, "GetName", "(i)", (i,)).casefold()
+            if name in allowed:
+                named.append((i, name))
         if len(named) != 1:
             return None
         label = hide_controls(self.prop(ref, ACCESSIBLE, "Name"))

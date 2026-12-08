@@ -170,6 +170,8 @@ view uses five seasons and a five-day week; a cyan outline marks its holydays.
 The holiday list includes the standard nationwide
 [U.S. federal holidays](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/)
 and the canonical [Discordian holydays](https://www.principiadiscordia.com/book/41.php).
+Both views outline Discordian holydays in cyan and mark federal observances
+with a gold dot.
 For the date grid headings:
 
 ```toml

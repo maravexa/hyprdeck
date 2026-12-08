@@ -113,13 +113,15 @@ impl ExpandedLayout {
     }
 }
 
+type CachedIcons = HashMap<(String, String, String), Option<image::RgbaImage>>;
+
 struct Drawer {
     history: NotificationHistory,
     revision: u64,
     cards: Arc<Vec<HistoryCard>>,
     offset: f32,
     expanded: Option<u64>,
-    icons: RefCell<HashMap<(String, String, String), Option<image::RgbaImage>>>,
+    icons: RefCell<CachedIcons>,
     layout: RefCell<ExpandedLayout>,
 }
 
@@ -258,7 +260,17 @@ impl Drawer {
         });
         let font = &theme.fonts.family;
         if let Some(icon) = image {
-            draw::draw_image(canvas, icon, icon_r.inset(10., 10., 10., 10.), 1.);
+            let image_size = CARD_HEIGHT - 20.;
+            let factor = image_size / icon.width().max(icon.height()).max(1) as f32;
+            let w = icon.width() as f32 * factor;
+            let h = icon.height() as f32 * factor;
+            let center = icon_r.center();
+            draw::draw_image(
+                canvas,
+                icon,
+                Rect::new(center.x - w / 2., center.y - h / 2., w, h),
+                1.,
+            );
         } else {
             let initial = card
                 .app

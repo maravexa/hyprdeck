@@ -31,7 +31,7 @@ an unverified frame. The generic cross-output rollout is not part of this
 pilot. A program with independent access to the same Wayland seat is outside
 this panel's trust boundary.
 
-## What the user sees
+## Generalized handoff design (not part of the Calculator pilot)
 
 - Orange frame around the controlled window, an orange cursor cue during
   absolute pointer actions, and orange fill on the target workspace square.
@@ -121,3 +121,12 @@ request deliberately stalls the adapter; local Stop must invalidate the grant,
 reap the adapter, and not close GTK. This tests process supervision on an actual
 disposable graphical app. It does not test a physical press on the Stop surface,
 compositor focus reconciliation, or the normal user desktop.
+
+
+The Calculator pilot was also exercised on Xena in a disposable Hyprland 0.56.2
+session with the distribution's GNOME Calculator 50: an offer alone did not
+start a writer; local Allow exposed the cue; local Stop removed the cue and
+reaped the waiting writer without changing the expression or closing the app.
+A new offer needed a fresh Allow; the named action then cleared the dummy
+expression, verified the display, and stopped independently. This does not
+constitute verification of a physical multi-monitor setup or production install.

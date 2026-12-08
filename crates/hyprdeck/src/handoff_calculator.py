@@ -127,7 +127,8 @@ def locate():
         interfaces, = call(bus, node, AT + ".Accessible", "GetInterfaces")
         if AT + ".Action" in interfaces and prop(bus, node, "Name") == "C":
             role, = call(bus, node, AT + ".Accessible", "GetRoleName")
-            if role == "push button":
+            # AT-SPI 2.58 names the GTK4 push-button role "button".
+            if role in ("button", "push button"):
                 actions, = call(bus, node, AT + ".Action", "GetActions")
                 choices = [i for i, a in enumerate(actions) if a[0].lower() == "click"]
                 if len(choices) == 1:

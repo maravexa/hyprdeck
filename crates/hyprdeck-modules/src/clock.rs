@@ -195,15 +195,31 @@ impl ClockPopup {
             digits = self.now.format("%H:%M:%S").to_string();
         }
         if self.dial_accent.is_some() {
-            digits
-                .split(':')
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(" : ")
+            space_time_colons(&digits)
         } else {
             digits
         }
     }
+}
+
+fn space_time_colons(digits: &str) -> String {
+    // A sixth of an em is about half a normal space in the panel's fonts.
+    // Do not touch punctuation such as the colon in "Local: 9:30 PM".
+    let mut out = String::with_capacity(digits.len());
+    let mut start = 0;
+    for (colon, _) in digits.match_indices(':') {
+        let left = digits[start..colon].trim_end_matches([' ', '\t']);
+        let right = digits[colon + 1..].trim_start_matches([' ', '\t']);
+        if left.as_bytes().last().is_some_and(u8::is_ascii_digit)
+            && right.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        {
+            out.push_str(left);
+            out.push_str("\u{2006}:\u{2006}");
+            start = digits.len() - right.len();
+        }
+    }
+    out.push_str(&digits[start..]);
+    out
 }
 
 fn on_dial(center: Point, length: f32, revolutions: f32) -> Point {
@@ -283,21 +299,31 @@ impl PopupContent for ClockPopup {
         let timezone = self.now.format("%Z (UTC%:z)").to_string();
         let accent = self.dial_accent.unwrap_or(theme.colors.foreground);
         let mut text = bounds;
-        if let Some(color) = self.dial_accent {
-            // Give the left readout slightly more space for seconds or AM/PM.
-            let right_width = bounds.width * 0.43;
-            let radius = ((right_width - 16.) / 2.).min(bounds.height / 2. - 5.);
+        let grouped = self.dial_accent.is_some();
+        if grouped {
+            // The heading occupies the left column, not a separate card row.
+            // Start the dial at the top of the child, inside the card's inset.
+            let right_width = bounds.width * 0.41;
+            let radius = ((right_width - 16.) / 2.).min((bounds.height - 4.) / 2.);
             if radius >= 12. {
                 let center = Point::new(
                     bounds.x + bounds.width - right_width / 2.,
-                    bounds.y + bounds.height / 2.,
+                    bounds.y + 1. + radius,
                 );
-                draw_dial(canvas, center, radius, color, self.now);
+                draw_dial(canvas, center, radius, accent, self.now);
                 text.width -= right_width;
             }
+            render_utils::draw_text(
+                canvas,
+                "Clock",
+                Rect::new(text.x + 6., text.y, (text.width - 12.).max(1.), 26.),
+                &theme.fonts.family,
+                14.,
+                accent,
+            );
         }
-        let text_mid = bounds.y + bounds.height / 2.;
-        let size = if self.dial_accent.is_some() { 38. } else { 30. };
+        let text_mid = bounds.y + bounds.height / 2. + if grouped { 10. } else { 0. };
+        let size = if grouped { 38. } else { 30. };
         let digit_size = fit_text(&digits, bold, size, text.width - 14.);
         render_utils::draw_text_centered(
             canvas,
@@ -311,7 +337,12 @@ impl PopupContent for ClockPopup {
         render_utils::draw_text_centered(
             canvas,
             &timezone,
-            Rect::new(text.x, text_mid + 10., text.width, 24.),
+            Rect::new(
+                text.x,
+                text_mid + if grouped { 16. } else { 10. },
+                text.width,
+                24.,
+            ),
             &theme.fonts.family,
             timezone_size,
             render_utils::dim_color(theme.colors.foreground, 0.7),
@@ -378,10 +409,68 @@ mod tests {
         let now = Local.with_ymd_and_hms(2026, 12, 8, 21, 30, 15).unwrap();
         let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%I:%M %p");
         popup.now = now;
-        assert_eq!(popup.digits(), "09 : 30 PM");
+        assert_eq!(popup.digits(), "09\u{2006}:\u{2006}30 PM");
         let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%H:%M");
         popup.now = now;
-        assert_eq!(popup.digits(), "21 : 30 : 15");
+        assert_eq!(popup.digits(), "21\u{2006}:\u{2006}30\u{2006}:\u{2006}15");
+
+        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "Local: %H : %M");
+        popup.now = now;
+        assert_eq!(popup.digits(), "Local: 21\u{2006}:\u{2006}30");
+
+        let mut popup = ClockPopup::new(None, "%I:%M %p");
+        popup.now = now;
+        assert_eq!(popup.digits(), "21:30:15");
+    }
+
+    #[test]
+    fn grouped_clock_renders_top_aligned_dial_and_separate_lines_at_native_density() {
+        use hyprdeck_core::popup::PopupState;
+
+        let theme = theme();
+        let bounds = Rect::new(0., 0., 376., 144.);
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 21, 30, 15).unwrap();
+        for format in ["%H:%M", "%I:%M %p", "Local: %H:%M"] {
+            let mut clock = ClockPopup::new(Some([106, 222, 250, 255]), format);
+            clock.now = now;
+            let mut popup = PopupState::new();
+            popup.open("clock".into(), Box::new(clock));
+
+            for scale in [1_i32, 2] {
+                popup.set_buffer_scale(scale);
+                popup.dirty = true;
+                let scale = scale as u32;
+                let mut canvas = Pixmap::new(376 * scale, 144 * scale).unwrap();
+                popup.render(&mut canvas, &theme, bounds);
+                let lit = |x: u32, y: u32| canvas.pixel(x, y).unwrap().alpha() > 20;
+                let row_has_ink =
+                    |y: u32, x1: u32, x2: u32| (x1 * scale..x2 * scale).any(|x| lit(x, y));
+                let msg = format!("{format} at {scale}x");
+                assert!(
+                    (scale..4 * scale).any(|y| row_has_ink(y, 280, 320)),
+                    "dial does not start at the top inset: {msg}"
+                );
+                assert!(
+                    (4 * scale..24 * scale).any(|y| row_has_ink(y, 5, 66)),
+                    "heading missing alongside dial: {msg}"
+                );
+                let last_digit_row = (28 * scale..94 * scale)
+                    .rev()
+                    .find(|&y| row_has_ink(y, 0, 222))
+                    .expect("missing digital readout");
+                let first_zone_row = (94 * scale..135 * scale)
+                    .find(|&y| row_has_ink(y, 0, 222))
+                    .expect("missing UTC readout");
+                assert!(
+                    first_zone_row - last_digit_row >= 17 * scale,
+                    "insufficient padding before UTC line: {msg}"
+                );
+                assert!(
+                    (28 * scale..135 * scale).all(|y| !row_has_ink(y, 222, 229)),
+                    "readout overlaps dial column: {msg}"
+                );
+            }
+        }
     }
 
     #[test]

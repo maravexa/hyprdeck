@@ -12,6 +12,8 @@
 
 mod local_sky;
 mod observer;
+mod picker;
+mod places;
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -201,6 +203,9 @@ pub struct LunarConfig {
     /// Optional friendly name shown in the expanded chart, never sent anywhere.
     #[serde(default)]
     pub observer_name: Option<String>,
+    /// Optional local, sorted GeoNames place lookup TSV path.
+    #[serde(default)]
+    pub places_path: Option<String>,
 }
 
 fn default_body() -> String {
@@ -274,7 +279,7 @@ impl LunarModule {
         } else if self.above_horizon {
             sky_view::CYAN
         } else {
-            [255; 4]
+            [118, 126, 139, 255]
         }
     }
 
@@ -591,6 +596,11 @@ impl PanelModule for LunarModule {
                     field_type:ConfigFieldType::Text { default:String::new() },
                 },
                 ConfigField {
+                    key: "places_path".into(), label:"Offline places database".into(),
+                    description:"Optional local places.tsv path; defaults to the HyprDeck user data directory.".into(),
+                    field_type:ConfigFieldType::Text { default:String::new() },
+                },
+                ConfigField {
                     key: "render_mode".to_owned(),
                     label: "Render mode".to_owned(),
                     description: "How the moon icon is drawn: canvas (vector disc, default), emoji (color-emoji font required for color output), ascii (Unicode geometric symbols), icons (reserved; falls back to canvas).".to_owned(),
@@ -688,13 +698,24 @@ impl PopupContent for LunarPopup {
     }
 
     fn update(&mut self) -> bool {
-        self.refresh_at(chrono::Utc::now().timestamp())
+        let utc = chrono::Utc::now().timestamp();
+        let (paint, selected) = self
+            .observer
+            .as_mut()
+            .map_or((false, false), ObserverPicker::poll);
+        if selected {
+            self.recompute_at(utc);
+            true
+        } else {
+            self.refresh_at(utc) | paint
+        }
     }
 }
 
 #[path = "lunar/sky_view.rs"]
 mod sky_view;
-use observer::{Observer, ObserverPicker};
+use observer::Observer;
+use picker::ObserverPicker;
 
 #[cfg(test)]
 mod tests {
@@ -779,13 +800,17 @@ mod tests {
         let before_rise = 1817107200;
         let after_rise = 1817110800;
         for (config, low, high) in [
-            ("", [255; 4], sky_view::CYAN),
+            ("", [118, 126, 139, 255], sky_view::CYAN),
             (
                 "latitude=-43.1566\nlongitude=102.3912",
                 sky_view::CYAN,
-                [255; 4],
+                [118, 126, 139, 255],
             ),
-            ("latitude=43.1566", [255; 4], [255; 4]),
+            (
+                "latitude=43.1566",
+                [118, 126, 139, 255],
+                [118, 126, 139, 255],
+            ),
             (
                 "body='io'",
                 theme.colors.foreground,
@@ -825,7 +850,10 @@ mod tests {
 
         let theme = test_theme();
         for mode in ["canvas", "ascii", "emoji"] {
-            for (utc, tint) in [(1817107200, [255; 4]), (1817110800, sky_view::CYAN)] {
+            for (utc, tint) in [
+                (1817107200, [118, 126, 139, 255]),
+                (1817110800, sky_view::CYAN),
+            ] {
                 let config = toml::from_str(&format!("render_mode='{mode}'")).unwrap();
                 let mut lunar = LunarModule::new(config);
                 tick_at(&mut lunar, utc);

@@ -53,30 +53,38 @@ fn altitude_status(pm: &mut Pixmap, b: Rect, t: &ThemeContext, alt: f64) {
     triangle(pm, Point::new(right - 13., b.y + 11.), 14., 12., up, color);
 }
 
-const PICKER_ROW: f32 = 22.;
-const PICKER_PAD: f32 = 4.;
+const PICKER_PAD: f32 = 5.;
+const PICKER_HEADER: f32 = 31.;
+const PICKER_FOOTER: f32 = 21.;
 
 fn picker_button(b: Rect) -> Rect {
     Rect::new(b.x + 49., b.y + 1., b.width - 126., 21.)
 }
 
-fn picker_menu(b: Rect, choices: usize) -> Rect {
-    let button = picker_button(b);
+fn picker_menu(b: Rect) -> Rect {
     Rect::new(
-        button.x,
-        button.y + button.height + 1.,
-        // Give long city names a little more room than the title row.
-        (button.width + 20.).min(254.),
-        (PICKER_ROW * choices as f32 + PICKER_PAD * 2.).min(b.height - 25.),
+        b.x + 6.,
+        b.y + 23.,
+        b.width - 12.,
+        (b.height - 25.).min(200.),
     )
 }
 
-fn picker_row(menu: Rect, row: usize, choices: usize) -> Rect {
-    let row_height = (menu.height - PICKER_PAD * 2.) / choices as f32;
+fn picker_input(menu: Rect) -> Rect {
     Rect::new(
-        menu.x + 3.,
-        menu.y + PICKER_PAD + row as f32 * row_height,
-        menu.width - 6.,
+        menu.x + PICKER_PAD,
+        menu.y + PICKER_PAD,
+        menu.width - 2. * PICKER_PAD,
+        23.,
+    )
+}
+
+fn picker_row(menu: Rect, row: usize) -> Rect {
+    let row_height = (menu.height - PICKER_HEADER - PICKER_FOOTER) / picker::ROWS as f32;
+    Rect::new(
+        menu.x + PICKER_PAD,
+        menu.y + PICKER_HEADER + row as f32 * row_height,
+        menu.width - 2. * PICKER_PAD,
         row_height,
     )
 }
@@ -104,7 +112,7 @@ fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPi
     if !o.open {
         return;
     }
-    let r = picker_menu(b, o.choices.len());
+    let r = picker_menu(b);
     render_utils::fill_rounded_rect(pm, r, BLUE, 6.);
     render_utils::fill_rounded_rect(
         pm,
@@ -112,22 +120,61 @@ fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPi
         MIDNIGHT,
         5.,
     );
-    for (i, option) in o.choices.iter().enumerate() {
-        let row = picker_row(r, i, o.choices.len());
-        let selected = i == o.selected;
+    let input = picker_input(r);
+    render_utils::fill_rounded_rect(pm, input, CYAN, 4.);
+    render_utils::fill_rounded_rect(
+        pm,
+        Rect::new(
+            input.x + 1.,
+            input.y + 1.,
+            input.width - 2.,
+            input.height - 2.,
+        ),
+        [23, 45, 66, 255],
+        3.,
+    );
+    let prompt = if o.query.is_empty() {
+        "City, postal code, or lat, lon"
+    } else {
+        &o.query
+    };
+    render_utils::draw_text_ellipsis(
+        pm,
+        prompt,
+        Rect::new(input.x + 8., input.y, input.width - 16., input.height),
+        &t.fonts.family,
+        12.,
+        if o.query.is_empty() { GRAY } else { WHITE },
+    );
+
+    for (i, option) in o.rows.iter().enumerate() {
+        let row = picker_row(r, i);
+        let selected = i == o.highlight;
         if selected {
             render_utils::fill_rounded_rect(pm, row, [26, 55, 76, 255], 4.);
-            render_utils::fill_circle(pm, Point::new(row.x + 9., row.center().y), 2.5, CYAN);
         }
         render_utils::draw_text_ellipsis(
             pm,
-            &option.label,
-            Rect::new(row.x + 18., row.y, row.width - 23., row.height),
+            &o.label(option),
+            Rect::new(row.x + 8., row.y, row.width - 16., row.height),
             &t.fonts.family,
             12.,
             if selected { CYAN } else { WHITE },
         );
     }
+    render_utils::draw_text_ellipsis(
+        pm,
+        o.hint(),
+        Rect::new(
+            r.x + 12.,
+            r.y + r.height - PICKER_FOOTER,
+            r.width - 24.,
+            17.,
+        ),
+        &t.fonts.family,
+        10.,
+        GRAY,
+    );
 }
 
 fn elevation_diagram(pm: &mut Pixmap, c: Point, alt: f64, solar: bool, phase: f64) {
@@ -262,7 +309,7 @@ impl LunarPopup {
         true
     }
 
-    fn recompute_at(&mut self, utc: i64) {
+    pub(super) fn recompute_at(&mut self, utc: i64) {
         self.track = self
             .observer
             .as_ref()
@@ -289,6 +336,20 @@ impl LunarPopup {
         bounds: Rect,
         utc: i64,
     ) -> PopupEventResult {
+        let Some(picker) = self.observer.as_mut() else {
+            return PopupEventResult::Ignored;
+        };
+        if let InputEvent::KeyPress { key, modifiers } = *event {
+            return match picker.key(key, modifiers) {
+                Some(changed) => {
+                    if changed {
+                        self.recompute_at(utc);
+                    }
+                    PopupEventResult::Handled
+                }
+                None => PopupEventResult::Ignored,
+            };
+        }
         let InputEvent::MouseRelease {
             x,
             y,
@@ -298,24 +359,19 @@ impl LunarPopup {
             return PopupEventResult::Ignored;
         };
         let at = Point::new(x, y);
-        let Some(picker) = self.observer.as_mut() else {
-            return PopupEventResult::Ignored;
-        };
         if bounds.width < 260. || bounds.height < 200. || !bounds.contains(at) {
             return PopupEventResult::Ignored;
         }
         if self.expanded && picker_button(bounds).contains(at) {
-            picker.open = !picker.open;
+            picker.toggle();
         } else if picker.open {
-            let menu = picker_menu(bounds, picker.choices.len());
-            picker.open = false;
-            if menu.y + menu.height <= bounds.y + bounds.height
-                && let Some(i) = (0..picker.choices.len())
-                    .find(|&i| picker_row(menu, i, picker.choices.len()).contains(at))
-                && i != picker.selected
-            {
-                picker.selected = i;
-                self.recompute_at(utc);
+            let menu = picker_menu(bounds);
+            if let Some(row) = (0..picker.rows.len()).find(|&i| picker_row(menu, i).contains(at)) {
+                if picker.apply(row) {
+                    self.recompute_at(utc);
+                }
+            } else if !menu.contains(at) {
+                picker.close();
             }
         } else {
             self.expanded = !self.expanded;
@@ -632,13 +688,6 @@ mod tests {
         };
         assert_eq!(compact.height, 205.);
         let city = "Tokyo";
-        let (choices, tokyo) = {
-            let picker = sun.observer.as_ref().unwrap();
-            (
-                picker.choices.len(),
-                picker.choices.iter().position(|o| o.label == city).unwrap(),
-            )
-        };
         let before = sun.track.as_ref().unwrap().now.alt;
         let tap = |p: &mut LunarPopup, at, b| {
             assert!(matches!(
@@ -651,12 +700,14 @@ mod tests {
         tap(&mut sun, picker_button(expanded).center(), expanded);
         assert!(sun.observer.as_ref().unwrap().open);
         assert_eq!(sun.desired_size(&theme).height, expanded.height);
-        let menu = picker_menu(expanded, choices);
-        tap(
-            &mut sun,
-            picker_row(menu, tokyo, choices).center(),
-            expanded,
-        );
+        let menu = picker_menu(expanded);
+        let picker = sun.observer.as_ref().unwrap();
+        let tokyo = picker
+            .rows
+            .iter()
+            .position(|row| picker.label(row) == city)
+            .unwrap();
+        tap(&mut sun, picker_row(menu, tokyo).center(), expanded);
         let picker = sun.observer.as_ref().unwrap();
         assert!(!picker.open);
         assert_eq!(picker.current().label, city);
@@ -672,7 +723,10 @@ mod tests {
                 .date_label(utc)
                 .starts_with("Wed, Dec 9 · UTC+09:00")
         );
-        assert_eq!(moon.observer.as_ref().unwrap().selected, 0);
+        assert_eq!(
+            moon.observer.as_ref().unwrap().current().label,
+            "Rochester, NY"
+        );
         assert!(!moon.expanded);
         // Outside the open menu, a click dismisses the list rather than
         // collapsing the card. A normal card click still collapses it.
@@ -685,7 +739,7 @@ mod tests {
         tap(&mut sun, compact.center(), compact);
         assert_eq!(sun.observer.as_ref().unwrap().current().label, city);
         tap(&mut sun, picker_button(expanded).center(), expanded);
-        tap(&mut sun, picker_row(menu, 0, choices).center(), expanded);
+        tap(&mut sun, picker_row(menu, 0).center(), expanded);
         assert_eq!(sun.track.as_ref().unwrap().now.alt, before);
     }
 
@@ -702,12 +756,15 @@ mod tests {
                 PopupEventResult::Handled
             ));
         }
-        let choices = popup.observer.as_ref().unwrap().choices.len();
-        let menu = picker_menu(b, choices);
-        let row = picker_row(menu, choices - 1, choices);
+        let choices = popup.observer.as_ref().unwrap().rows.len();
+        let menu = picker_menu(b);
+        let row = picker_row(menu, choices - 1);
         assert!(row.y + row.height <= b.height);
         popup.handle_sky_event_at(&release(row.center()), b, utc);
-        assert_eq!(popup.observer.as_ref().unwrap().current().label, "Sydney");
+        assert_eq!(
+            popup.observer.as_ref().unwrap().current().label,
+            "Cape Town"
+        );
         assert!(popup.track.is_some());
     }
 
@@ -772,9 +829,8 @@ mod tests {
             };
             let mut popup = preview(config, SkyBody::Moon, utc);
             popup.handle_sky_event_at(&release(b.center()), b, utc);
-            let choices = popup.observer.as_ref().unwrap().choices.len();
-            let menu = picker_menu(b, choices);
-            let row = picker_row(menu, choices - 1, choices);
+            let menu = picker_menu(b);
+            let row = picker_row(menu, picker::ROWS - 1);
             let mut state = PopupState::new();
             state.content = Some(Box::new(popup));
             state.set_buffer_scale(scale);

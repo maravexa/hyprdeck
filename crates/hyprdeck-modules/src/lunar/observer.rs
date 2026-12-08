@@ -1,6 +1,7 @@
 use super::{
     LunarConfig,
     local_sky::{self, SkyBody, Track},
+    places::Place,
 };
 use chrono::{DateTime, Local};
 use jiff::{Timestamp, tz::TimeZone};
@@ -24,6 +25,7 @@ const CITIES: &[Preset] = &[
 
 struct Preset(&'static str, f64, f64, &'static str);
 
+#[derive(Clone)]
 enum ObserverClock {
     City(TimeZone),
     Device,
@@ -79,6 +81,7 @@ impl ObserverClock {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Observer {
     pub label: String,
     coords: Option<(f64, f64)>,
@@ -126,12 +129,27 @@ impl Observer {
         }
     }
 
-    fn from_preset(preset: &Preset) -> Self {
+    pub fn from_place(place: &Place) -> Self {
         Self {
-            label: preset.0.into(),
-            coords: Some((preset.1, preset.2)),
-            clock: ObserverClock::named(preset.3),
+            label: place.label.clone(),
+            coords: Some(place.coords),
+            clock: place
+                .zone
+                .as_deref()
+                .map_or(ObserverClock::Device, ObserverClock::named),
         }
+    }
+
+    pub fn quick_places(&self) -> Vec<Place> {
+        CITIES
+            .iter()
+            .filter(|p| self.coords != Some((p.1, p.2)))
+            .map(|p| Place {
+                label: p.0.into(),
+                coords: (p.1, p.2),
+                zone: Some(p.3.into()),
+            })
+            .collect()
     }
 
     pub fn track(&self, body: SkyBody, utc: i64) -> Option<Track> {
@@ -152,34 +170,6 @@ impl Observer {
         self.clock
             .format(track.event_minute(utc), "%H:%M")
             .unwrap_or_default()
-    }
-}
-
-pub(super) struct ObserverPicker {
-    pub choices: Vec<Observer>,
-    pub selected: usize,
-    pub open: bool,
-}
-
-impl ObserverPicker {
-    pub fn new(config: &LunarConfig) -> Self {
-        let configured = Observer::from_config(config);
-        // The known Rochester coordinates already use the same city clock.
-        // Custom coordinates use the device clock and remain a separate choice.
-        let is_rochester = configured.coords == Some((ROCHESTER.1, ROCHESTER.2));
-        let presets = CITIES
-            .iter()
-            .skip(usize::from(is_rochester))
-            .map(Observer::from_preset);
-        Self {
-            choices: std::iter::once(configured).chain(presets).collect(),
-            selected: 0,
-            open: false,
-        }
-    }
-
-    pub fn current(&self) -> &Observer {
-        &self.choices[self.selected]
     }
 }
 
@@ -238,29 +228,20 @@ mod tests {
     }
 
     #[test]
-    fn configured_location_remains_first_and_the_default_is_not_duplicated() {
-        let default = ObserverPicker::new(&toml::from_str("").unwrap());
-        assert_eq!(default.current().label, ROCHESTER.0);
-        assert_eq!(
-            default
-                .choices
-                .iter()
-                .filter(|o| o.label == ROCHESTER.0)
-                .count(),
-            1
-        );
-        let custom = ObserverPicker::new(
+    fn configured_location_uses_device_clock_without_a_known_zone() {
+        let custom = Observer::from_config(
             &toml::from_str("observer_name='Front porch'\nlatitude=43.2\nlongitude=-77.9").unwrap(),
         );
-        assert_eq!(custom.current().label, "Front porch");
-        assert_eq!(custom.current().clock.label(), "Device time");
-        assert_eq!(custom.choices[1].label, ROCHESTER.0);
+        assert_eq!(custom.label, "Front porch");
+        assert_eq!(custom.clock.label(), "Device time");
+        assert_eq!(custom.quick_places()[0].label, ROCHESTER.0);
+        let default = Observer::from_config(&toml::from_str("").unwrap());
+        assert_eq!(default.label, ROCHESTER.0);
         assert!(
-            custom
-                .choices
+            default
+                .quick_places()
                 .iter()
-                .skip(1)
-                .all(|o| o.clock.label() == "City time")
+                .all(|o| o.label != ROCHESTER.0)
         );
     }
 }

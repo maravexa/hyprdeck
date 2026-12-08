@@ -34,6 +34,16 @@ fn default_true() -> bool {
     true
 }
 
+fn numeric_label_size(label: &str, slot: f32, font: &str) -> f32 {
+    let max_size = (slot * 0.70).floor().max(1.0);
+    let max_width = (slot - 4.0).max(1.0);
+    let mut size = max_size;
+    while size > 1.0 && render_utils::measure_text_line_bold(label, font, size) > max_width {
+        size -= 1.0;
+    }
+    size
+}
+
 fn workspace_colors(
     workspace: &Workspace,
     output_name: &str,
@@ -115,9 +125,9 @@ impl PanelModule for WorkspacesModule {
     }
 
     fn desired_size(&self, theme: &ThemeContext) -> Size {
-        // Estimate slot size as font_size * 2.5; render() uses bounds.height for
-        // the actual slot size, so this is a width-allocation hint only.
-        let estimated_slot = theme.fonts.size * 2.5;
+        // Match the logical content thickness used by the square workspace
+        // buttons instead of deriving allocation from a different font size.
+        let estimated_slot = theme.icon_slot_size;
         let count = self.workspaces.len().max(1) as f32;
         let gap = Self::gap();
         let w = count * estimated_slot + (count - 1.0).max(0.0) * gap;
@@ -209,26 +219,33 @@ impl PanelModule for WorkspacesModule {
             };
             render_utils::fill_rounded_rect(canvas, slot_rect, bg, radius);
 
-            // Draw label — bold, large font that fills the square.
-            let label = if self.config.show_names {
-                ws.name.as_str().to_owned()
-            } else {
-                ws.id.to_string()
-            };
             let font_family = theme
                 .fonts
                 .bold_family
                 .as_deref()
                 .unwrap_or(&theme.fonts.family);
-            let font_size = (slot * 0.6).floor();
-            render_utils::draw_text_centered(
-                canvas,
-                &label,
-                slot_rect,
-                font_family,
-                font_size,
-                text_color,
-            );
+            if self.config.show_names {
+                // Keep named-workspace rendering and custom-theme behavior.
+                render_utils::draw_text_centered(
+                    canvas,
+                    &ws.name,
+                    slot_rect,
+                    font_family,
+                    (slot * 0.60).floor(),
+                    text_color,
+                );
+            } else {
+                let label = ws.id.to_string();
+                let font_size = numeric_label_size(&label, slot, font_family);
+                render_utils::draw_text_centered_bold(
+                    canvas,
+                    &label,
+                    slot_rect,
+                    font_family,
+                    font_size,
+                    text_color,
+                );
+            }
         }
     }
 
@@ -296,6 +313,173 @@ mod tests {
             active_workspace: active,
             windows: Vec::new(),
             ..HyprState::default()
+        }
+    }
+
+    #[test]
+    fn larger_bold_workspace_labels_fit_two_digits() {
+        let font = "sans-serif";
+        let single = numeric_label_size("8", 34.0, font);
+        let double = numeric_label_size("88", 34.0, font);
+        assert!(single > 20.0 && double > 20.0);
+        assert!(render_utils::measure_text_line_bold("88", font, double) <= 30.0);
+        let tiny = numeric_label_size("108", 16.0, font);
+        assert!(render_utils::measure_text_line_bold("108", font, tiny) <= 12.0);
+    }
+
+    #[test]
+    fn native_panel_raster_keeps_two_digits_and_high_res_app_icon_in_place() {
+        use crate::window_list::{WindowListConfig, WindowListModule, WindowListStyle};
+        use hyprdeck_core::{
+            AutoHideMode, ColorPalette, DisplayGeometry, Edge, FontConfig, HorizontalLayout,
+            LayoutEngine, ModuleGroups, Padding, Panel, ResolvedSeparator, ResolvedStyle,
+        };
+        let mut styles = ResolvedModuleStyles::default();
+        styles.workspaces.active_background = [40, 50, 60, 255];
+        styles.workspaces.inactive_background = [40, 50, 60, 255];
+        styles.workspaces.active_foreground = [255; 4];
+        styles.workspaces.inactive_foreground = [255; 4];
+        styles.window_list.active_background = [0, 0, 0, 255];
+        styles.window_list.inactive_background = [0, 0, 0, 255];
+        let style = ResolvedStyle {
+            colors: ColorPalette {
+                background: [0, 0, 0, 255],
+                foreground: [255; 4],
+                accent: [255; 4],
+                urgent: [255; 4],
+                separator: [0; 4],
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                bold_family: None,
+                mono_family: None,
+                size: 11.0,
+            },
+            bar_height: 34,
+            padding: Padding::default(),
+            border_radius: 0.0,
+            background_opacity: 1.0,
+            icon_padding: 0.0,
+            separator: ResolvedSeparator::default(),
+            module_gap: 0.0,
+            verbose_text_padding: None,
+            module_styles: styles,
+        };
+        let mut panel = Panel::new(
+            Edge::Bottom,
+            style,
+            AutoHideMode::Disabled,
+            LayoutEngine::Horizontal(HorizontalLayout::new()),
+            ModuleGroups {
+                start: vec!["window_list".into()],
+                end: vec!["workspaces".into()],
+                ..Default::default()
+            },
+            160,
+            34,
+        );
+        let mut ws = WorkspacesModule::new(WorkspacesConfig::default());
+        let mut tasks = WindowListModule::new(WindowListConfig {
+            style: WindowListStyle::Icons,
+            min_button_width: 38.0,
+            max_button_width: 38.0,
+            ..WindowListConfig::default()
+        });
+        let real = std::env::var("HYPRDECK_TASKBAR_REAL_ICON").ok();
+        let class = real.as_deref().unwrap_or("fixture-app");
+        let mut state = state_with(
+            [1, 88]
+                .into_iter()
+                .map(|id| Workspace {
+                    id,
+                    name: id.to_string(),
+                    monitor: "test".into(),
+                    has_urgent: false,
+                })
+                .collect(),
+            1,
+        );
+        state.windows.push(WindowInfo {
+            address: "0x1".into(),
+            title: "private sample".into(),
+            class: class.into(),
+            workspace_id: 1,
+            is_focused: true,
+            is_fullscreen: false,
+            is_urgent: false,
+        });
+        let context = UpdateContext {
+            now: chrono::Local::now(),
+            hypr_state: &state,
+            output_name: "test",
+        };
+        assert!(ws.update(&context));
+        assert!(tasks.update(&context));
+        panel.set_modules(vec![Box::new(ws), Box::new(tasks)]);
+        let display = DisplayGeometry {
+            bounds: Rect::new(0.0, 0.0, 160.0, 34.0),
+            usable_region: None,
+            edge_path: None,
+        };
+        panel.set_buffer_scale(2);
+        assert!(panel.frame(&display));
+        let pm = panel.canvas.pixmap();
+        assert_eq!((panel.surface_width, panel.surface_height), (160, 34));
+        assert_eq!((pm.width(), pm.height()), (320, 68));
+
+        // Last 34 logical pixels form the right-aligned workspace with ID 88.
+        let ink: Vec<_> = (252..320)
+            .flat_map(|x| (0..68).map(move |y| (x, y)))
+            .filter(|&(x, y)| pm.pixel(x, y).unwrap().red() > 150)
+            .collect();
+        assert!(ink.len() > 250);
+        let min_x = ink.iter().map(|p| p.0).min().unwrap();
+        let max_x = ink.iter().map(|p| p.0).max().unwrap();
+        let min_y = ink.iter().map(|p| p.1).min().unwrap();
+        let max_y = ink.iter().map(|p| p.1).max().unwrap();
+        assert!(
+            min_x >= 254 && max_x <= 317 && max_x - min_x >= 36,
+            "both digits must fit the workspace square: {min_x}..{max_x}"
+        );
+        assert!(
+            min_y >= 3 && max_y <= 64 && max_y - min_y >= 26,
+            "text must fit one centered row: {min_y}..{max_y}"
+        );
+
+        if real.is_some() {
+            let icon_pixels: Vec<_> = (0..76)
+                .flat_map(|x| (0..68).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    let pixel = pm.pixel(x, y).unwrap();
+                    pixel
+                        .red()
+                        .max(pixel.green())
+                        .max(pixel.blue())
+                        .saturating_sub(pixel.red().min(pixel.green()).min(pixel.blue()))
+                        > 35
+                })
+                .collect();
+            assert!(
+                icon_pixels.len() > 950,
+                "installed color icon was not rasterized at native 2×"
+            );
+            let min_ix = icon_pixels.iter().map(|p| p.0).min().unwrap();
+            let max_ix = icon_pixels.iter().map(|p| p.0).max().unwrap();
+            let min_iy = icon_pixels.iter().map(|p| p.1).min().unwrap();
+            let max_iy = icon_pixels.iter().map(|p| p.1).max().unwrap();
+            assert!(
+                (43..=49).contains(&(max_ix - min_ix + 1))
+                    && (43..=49).contains(&(max_iy - min_iy + 1)),
+                "wrong icon extent {min_ix}..{max_ix} × {min_iy}..{max_iy}"
+            );
+            assert!(((min_ix + max_ix + 1) as f32 / 2.0 - 38.0).abs() <= 2.0);
+            assert!(((min_iy + max_iy + 1) as f32 / 2.0 - 34.0).abs() <= 2.0);
+            eprintln!(
+                "native 2× icon: {min_ix}..{max_ix} × {min_iy}..{max_iy}; bold workspace 88: {min_x}..{max_x} × {min_y}..{max_y}"
+            );
+        }
+        if let Some(path) = std::env::var_os("HYPRDECK_NATIVE_PANEL_QA_IMAGE") {
+            pm.save_png(path).unwrap();
         }
     }
 

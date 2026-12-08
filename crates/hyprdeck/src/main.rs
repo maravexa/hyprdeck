@@ -32,6 +32,7 @@ use wayland_client::{
 };
 
 mod borrowed_fd;
+mod handoff_overlay;
 mod instance;
 mod notifications;
 
@@ -124,6 +125,7 @@ struct AppState {
     /// Popups scheduled to close after the pointer leaves their surface.
     /// A short grace period lets the pointer cross panel/popup surface seams.
     popup_close: PopupCloseTracker,
+    visible_handoff: Option<handoff_overlay::HandoffOverlay>,
 }
 
 /// One configured notification overlay. It intentionally does not reuse the
@@ -196,6 +198,12 @@ fn pack_modifiers(m: &Modifiers) -> u32 {
 }
 
 impl AppState {
+    fn stop_visible_handoff(&mut self) {
+        if let Some(mut overlay) = self.visible_handoff.take() {
+            overlay.stop();
+        }
+    }
+
     fn reload_bar(
         &mut self,
         config_path: &std::path::Path,
@@ -206,6 +214,7 @@ impl AppState {
         let theme = hyprdeck_themes::load_theme(&config.theme)?;
         info!(theme = %theme.name, "refreshing existing HyprDeck instance");
 
+        self.stop_visible_handoff();
         self.close_all_popups();
         self.popup_close.clear();
         self.notification_surfaces.clear();
@@ -1085,6 +1094,16 @@ impl PointerHandler for AppState {
                 }
 
                 PointerEventKind::Press { button, .. } => {
+                    if self
+                        .visible_handoff
+                        .as_ref()
+                        .is_some_and(|o| o.stop_surface(&event.surface.id()))
+                    {
+                        if *button == BTN_LEFT {
+                            self.stop_visible_handoff();
+                        }
+                        continue;
+                    }
                     let mb = match *button {
                         BTN_LEFT => Some(MouseButton::Left),
                         BTN_RIGHT => Some(MouseButton::Right),
@@ -1291,6 +1310,7 @@ impl OutputHandler for AppState {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.stop_visible_handoff();
         self.wl_outputs.retain(|_, v| v != &output);
     }
 }
@@ -1299,6 +1319,14 @@ impl LayerShellHandler for AppState {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         let surface_id = layer.wl_surface().id();
         info!("Layer surface closed ({:?})", surface_id);
+        if self
+            .visible_handoff
+            .as_ref()
+            .is_some_and(|o| o.contains(&surface_id))
+        {
+            self.stop_visible_handoff();
+            return;
+        }
 
         if let Some(id) = self.notification_surfaces.iter().find_map(|(id, surface)| {
             (surface.layer_surface.wl_surface().id() == surface_id).then_some(*id)
@@ -1356,6 +1384,16 @@ impl LayerShellHandler for AppState {
             "Layer configure event for surface {:?}, size {:?}",
             surface_id, configure.new_size
         );
+
+        if let Some(overlay) = self.visible_handoff.as_mut()
+            && overlay.contains(&surface_id)
+        {
+            if let Err(error) = overlay.configured(&surface_id) {
+                warn!(%error, "could not draw handoff indicator; stopping handoff");
+                self.stop_visible_handoff();
+            }
+            return;
+        }
 
         if let Some(id) = self.notification_surfaces.iter().find_map(|(id, surface)| {
             (surface.layer_surface.wl_surface().id() == surface_id).then_some(*id)
@@ -1669,6 +1707,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         notification_surfaces: HashMap::new(),
         notification_output: None,
         popup_close: PopupCloseTracker::default(),
+        visible_handoff: None,
     };
 
     // Initial roundtrip: enumerates Wayland outputs (populates wl_outputs).
@@ -1846,6 +1885,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         }
 
+        if app_state
+            .visible_handoff
+            .as_mut()
+            .is_some_and(|overlay| overlay.expired())
+        {
+            app_state.stop_visible_handoff();
+        }
         // After any event, render dirty panels and flush submissions.
         app_state.app.render_dirty();
         event_queue.flush()?;

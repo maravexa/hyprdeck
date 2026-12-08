@@ -2,8 +2,10 @@
 
 Status: session authority, the supervised local adapter pipe and the
 noninteractive cue renderer are implemented and tested in isolation. The panel
-surfaces, actual Stop button and real app adapters are not yet wired into the
-desktop. No user input is captured or injected by this foundation. The existing [FestQuest verification workflow][qa]
+event loop now routes the separate Stop surface directly to the broker and
+uses an explicitly empty input region for the decoration. The overlay remains
+dormant: a production approval entry point, app adapter and native physical
+click test are not yet present. No user input is captured or injected. The existing [FestQuest verification workflow][qa]
 can already pair a real game response with the selected compositor window.
 
 ## What the user sees

@@ -177,12 +177,14 @@ pub fn draw_image(pixmap: &mut Pixmap, image: &image::RgbaImage, dest: Rect, opa
         opacity: opacity.clamp(0.0, 1.0),
         ..Default::default()
     };
+    // tiny-skia transforms the draw_pixmap origin as well as the image.
+    // Apply the destination offset after scaling instead of scaling it too.
     pixmap.draw_pixmap(
-        dest.x as i32,
-        dest.y as i32,
+        0,
+        0,
         src.as_ref(),
         &paint,
-        Transform::from_scale(sx, sy),
+        Transform::from_scale(sx, sy).post_translate(dest.x, dest.y),
         None,
     );
 }
@@ -956,6 +958,41 @@ mod tests {
         let idx = (3 * 10 + 3) * 4;
         assert!(data[idx + 3] > 0, "expected painted pixel at (3,3)");
     }
+    #[test]
+    fn image_transform_keeps_icon_destinations_for_all_panel_consumers() {
+        // Taskbar, launcher, menu and favorites share this blit operation.
+        for (source, dest, opacity) in [
+            ((256, 128), (41, 6, 24, 12), 1.0),
+            ((8, 8), (82, 8, 20, 20), 1.0),
+            ((24, 24), (10, 4, 24, 24), 0.5),
+        ] {
+            let rgba =
+                image::RgbaImage::from_pixel(source.0, source.1, image::Rgba([255, 0, 0, 255]));
+            let mut pm = Pixmap::new(120, 34).unwrap();
+            draw_image(
+                &mut pm,
+                &rgba,
+                Rect::new(dest.0 as f32, dest.1 as f32, dest.2 as f32, dest.3 as f32),
+                opacity,
+            );
+            for y in 0..34 {
+                for x in 0..120 {
+                    let inside = (dest.0..dest.0 + dest.2).contains(&x)
+                        && (dest.1..dest.1 + dest.3).contains(&y);
+                    let alpha = pm.pixel(x, y).unwrap().alpha();
+                    if inside {
+                        assert!(
+                            (f32::from(alpha) - opacity * 255.0).abs() < 1.0,
+                            "missing pixel at {x},{y}"
+                        );
+                    } else {
+                        assert_eq!(alpha, 0, "stray pixel at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn generic_font_families_match_the_core_renderer() {
         let fonts = new_font_system();

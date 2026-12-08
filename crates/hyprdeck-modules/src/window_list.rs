@@ -619,6 +619,101 @@ mod tests {
     }
 
     #[test]
+    fn rendered_icon_pixels_are_centered_in_a_34_pixel_bar() {
+        use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+        let mut styles = ResolvedModuleStyles::default();
+        styles.window_list.inactive_background = [0; 4];
+        let theme = ThemeContext {
+            colors: ColorPalette {
+                background: [0; 4],
+                foreground: [255; 4],
+                accent: [255; 4],
+                urgent: [255; 4],
+                separator: [0; 4],
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                size: 11.0,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.0,
+            opacity: 1.0,
+            icon_slot_size: 34.0,
+            icon_padding: 0.0,
+            verbose_text_padding: 3.0,
+            module_styles: styles,
+        };
+        let button = Rect::new(72.0, 0.0, 38.0, 34.0);
+        let mut images = vec![image::RgbaImage::from_pixel(
+            256,
+            128,
+            image::Rgba([255, 0, 0, 255]),
+        )];
+        if let Ok(class) = std::env::var("HYPRDECK_TASKBAR_REAL_ICON") {
+            images.push(
+                icon_utils::load_window_icon(&class, 24).expect("desktop icon for requested app"),
+            );
+        }
+        for (index, icon) in images.into_iter().enumerate() {
+            let mut taskbar = WindowListModule::new(WindowListConfig::default());
+            taskbar.buttons.push(WindowButton {
+                info: win(1, "0x1", "", "app", false),
+                application: "App".into(),
+                secondary: None,
+                icon: Some(icon),
+            });
+            let mut pm = Pixmap::new(144, 34).unwrap();
+            taskbar.render(&mut pm, &theme, button);
+            let mut bounds = [pm.width(), pm.height(), 0, 0];
+            let mut count = 0;
+            for y in 0..pm.height() {
+                for x in 0..pm.width() {
+                    if pm.pixel(x, y).unwrap().alpha() > 31 {
+                        count += 1;
+                        bounds = [
+                            bounds[0].min(x),
+                            bounds[1].min(y),
+                            bounds[2].max(x),
+                            bounds[3].max(y),
+                        ];
+                    }
+                }
+            }
+            assert!(count > 96, "rendered icon missing or cropped");
+            let center = (
+                (bounds[0] + bounds[2] + 1) as f32 / 2.0,
+                (bounds[1] + bounds[3] + 1) as f32 / 2.0,
+            );
+            let top_margin = bounds[1] as f32 - button.y;
+            let bottom_margin = button.y + button.height - (bounds[3] + 1) as f32;
+            assert!(
+                (center.0 - button.center().x).abs() <= 1.0,
+                "wrong horizontal center: {bounds:?}"
+            );
+            assert!(
+                top_margin >= 4.0
+                    && bottom_margin >= 4.0
+                    && (top_margin - bottom_margin).abs() <= 2.0,
+                "wrong vertical balance: {bounds:?}"
+            );
+            if index == 0 {
+                assert_eq!(bounds, [79, 11, 102, 22]);
+            }
+            eprintln!(
+                "icon {index}: {bounds:?}, center={center:?}, vertical margins={top_margin}/{bottom_margin}"
+            );
+            if let Some(path) = std::env::var_os("HYPRDECK_TASKBAR_PIXEL_QA_DIR") {
+                pm.save_png(
+                    std::path::PathBuf::from(path).join(format!("taskbar-pixel-{index}.png")),
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn live_renderer_keeps_two_label_rows_inside_the_item() {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         let mut styles = ResolvedModuleStyles::default();

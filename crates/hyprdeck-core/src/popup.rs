@@ -66,6 +66,11 @@ pub trait PopupContent: Send {
         DEFAULT_POPUP_SCALE
     }
 
+    /// Clear pointer-only cues when the cursor leaves the popup.
+    fn pointer_left(&mut self) -> bool {
+        false
+    }
+
     /// Whether the popup is in an active drag state (e.g., slider being dragged).
     /// Prevents premature close when the pointer briefly leaves the popup bounds.
     fn is_dragging(&self) -> bool {
@@ -172,6 +177,10 @@ impl PopupContent for ScaledPopupContent {
 
     fn update(&mut self) -> bool {
         self.inner.update()
+    }
+
+    fn pointer_left(&mut self) -> bool {
+        self.inner.pointer_left()
     }
 
     fn is_dragging(&self) -> bool {
@@ -337,6 +346,13 @@ impl PopupState {
     /// Returns `true` if a popup is currently open.
     pub fn is_open(&self) -> bool {
         self.active_module.is_some()
+    }
+
+    /// Let popup content clear its hover state on surface exit.
+    pub fn pointer_left(&mut self) {
+        if let Some(content) = &mut self.content {
+            self.dirty |= content.pointer_left();
+        }
     }
 
     /// Tick the popup content. Returns `true` if a redraw is needed.

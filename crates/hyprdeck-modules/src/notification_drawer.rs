@@ -20,6 +20,10 @@ const MARGIN: f32 = 12.0;
 const TEXT: [u8; 4] = [229, 239, 255, 255];
 const MUTED: [u8; 4] = [156, 176, 205, 255];
 const CYAN: [u8; 4] = [106, 222, 250, 255];
+const DISMISS_INK: [u8; 4] = [255, 164, 169, 255];
+const DISMISS_BUTTON: [u8; 4] = [120, 36, 52, 255];
+const CLEAR_PREVIEW_CARD: [u8; 4] = [95, 32, 50, 248];
+const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
 
 #[derive(Default)]
 pub struct NotificationWidget {
@@ -92,6 +96,7 @@ impl PanelModule for NotificationWidget {
             cards,
             offset: 0.,
             expanded: None,
+            clear_hover: false,
             layout: RefCell::new(ExpandedLayout::default()),
             icons: RefCell::new(HashMap::new()),
         }))
@@ -122,6 +127,7 @@ struct Drawer {
     cards: Arc<Vec<HistoryCard>>,
     offset: f32,
     expanded: Option<u64>,
+    clear_hover: bool,
     icons: RefCell<CachedIcons>,
     layout: RefCell<ExpandedLayout>,
 }
@@ -172,7 +178,7 @@ fn received_label(seconds: i64, now: DateTime<Local>) -> Option<String> {
 }
 
 impl Drawer {
-    fn close(bounds: Rect) -> Rect {
+    fn clear_button(bounds: Rect) -> Rect {
         Rect::new(bounds.width - 46., 8., 36., 36.)
     }
     fn card_width(bounds: Rect) -> f32 {
@@ -248,7 +254,16 @@ impl Drawer {
         } else {
             CYAN
         };
-        draw::fill_rounded_rect(canvas, r, [29, 42, 66, 225], 8.);
+        draw::fill_rounded_rect(
+            canvas,
+            r,
+            if self.clear_hover {
+                CLEAR_PREVIEW_CARD
+            } else {
+                [29, 42, 66, 225]
+            },
+            8.,
+        );
         let icon_r = Rect::new(r.x, r.y, CARD_HEIGHT, CARD_HEIGHT);
         draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 8.);
         if card.agent_reload {
@@ -343,20 +358,20 @@ impl Drawer {
                 draw::draw_text(canvas, line, Rect::new(x, y, w, 18.), font, 13., MUTED);
                 y += 18.;
             }
-            let (dismiss, open) = Self::buttons(r);
+            let (open, dismiss) = Self::buttons(r);
             let enabled = self.history.can_open(card.key);
-            draw::fill_rounded_rect(canvas, dismiss, [41, 58, 87, 255], 5.);
+            draw::fill_rounded_rect(canvas, dismiss, DISMISS_BUTTON, 5.);
             draw::fill_rounded_rect(
                 canvas,
                 open,
                 if enabled {
-                    [27, 78, 105, 255]
+                    OPEN_BUTTON
                 } else {
                     [40, 47, 63, 255]
                 },
                 5.,
             );
-            draw::draw_text_centered(canvas, "×  Dismiss", dismiss, font, 13., TEXT);
+            draw::draw_text_centered(canvas, "×  Dismiss", dismiss, font, 13., DISMISS_INK);
             draw::draw_text_centered(
                 canvas,
                 "Open",
@@ -416,7 +431,32 @@ impl PopupContent for Drawer {
             15.,
             MUTED,
         );
-        draw::draw_text_centered(canvas, "×", Self::close(bounds), font, 23., CYAN);
+        let clear = Self::clear_button(bounds);
+        if self.clear_hover && !self.cards.is_empty() {
+            draw::fill_rounded_rect(canvas, clear, DISMISS_BUTTON, 6.);
+            if bounds.width >= 330. {
+                draw::draw_text_centered(
+                    canvas,
+                    "Clear all",
+                    Rect::new(clear.x - 80., clear.y, 76., clear.height),
+                    font,
+                    13.,
+                    DISMISS_INK,
+                );
+            }
+        }
+        draw::draw_text_centered(
+            canvas,
+            "×",
+            clear,
+            font,
+            23.,
+            if self.cards.is_empty() {
+                MUTED
+            } else {
+                DISMISS_INK
+            },
+        );
         if bounds.width < 150. || Self::visible_height(bounds) <= 0. {
             return;
         }
@@ -475,8 +515,14 @@ impl PopupContent for Drawer {
                 y,
                 button: MouseButton::Left,
             } => {
-                if Self::close(bounds).contains(Point::new(x, y)) {
-                    return PopupEventResult::Close;
+                if Self::clear_button(bounds).contains(Point::new(x, y)) {
+                    self.history
+                        .dismiss_many(self.cards.iter().map(|card| card.key));
+                    self.clear_hover = false;
+                    self.expanded = None;
+                    self.offset = 0.;
+                    self.update();
+                    return PopupEventResult::Handled;
                 }
                 if y < HEADER || bounds.width < 150. {
                     return PopupEventResult::Ignored;
@@ -490,7 +536,7 @@ impl PopupContent for Drawer {
                     return PopupEventResult::Ignored;
                 };
                 if self.expanded == Some(key) {
-                    let (dismiss, open) = Self::buttons(r);
+                    let (open, dismiss) = Self::buttons(r);
                     if dismiss.contains(point) {
                         self.history.dismiss(key);
                         self.expanded = None;
@@ -520,6 +566,15 @@ impl PopupContent for Drawer {
                 }
                 PopupEventResult::Handled
             }
+            InputEvent::MouseMove { x, y } => {
+                let hovered =
+                    !self.cards.is_empty() && Self::clear_button(bounds).contains(Point::new(x, y));
+                if std::mem::replace(&mut self.clear_hover, hovered) != hovered {
+                    PopupEventResult::Handled
+                } else {
+                    PopupEventResult::Ignored
+                }
+            }
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
                 self.offset = (self.offset + dy.signum() * 48.).clamp(0., self.max_offset(bounds));
                 PopupEventResult::Handled
@@ -545,6 +600,10 @@ impl PopupContent for Drawer {
         }
     }
 
+    fn pointer_left(&mut self) -> bool {
+        std::mem::take(&mut self.clear_hover)
+    }
+
     fn update(&mut self) -> bool {
         let (revision, cards) = self.history.snapshot();
         if self.revision == revision {
@@ -552,6 +611,9 @@ impl PopupContent for Drawer {
         }
         self.revision = revision;
         self.cards = cards;
+        if self.cards.is_empty() {
+            self.clear_hover = false;
+        }
         if !self.cards.iter().any(|c| Some(c.key) == self.expanded) {
             self.expanded = None;
         }
@@ -583,6 +645,7 @@ mod tests {
             cards,
             offset: 0.,
             expanded: None,
+            clear_hover: false,
             icons: RefCell::default(),
             layout: RefCell::default(),
         }
@@ -597,6 +660,31 @@ mod tests {
             },
             bounds,
         )
+    }
+
+    #[test]
+    fn clear_all_previews_then_keeps_drawer_open_and_empty() {
+        let mut d = drawer("sample");
+        let b = Rect::new(0., 0., 412., 400.);
+        let target = Drawer::clear_button(b).center();
+        let motion = InputEvent::MouseMove {
+            x: target.x,
+            y: target.y,
+        };
+        assert!(matches!(
+            d.handle_event(&motion, b),
+            PopupEventResult::Handled
+        ));
+        assert!(d.clear_hover);
+        assert_eq!(d.cards.len(), 1);
+        assert!(d.pointer_left());
+        assert!(!d.clear_hover);
+        assert!(matches!(
+            click(&mut d, b, target.x, target.y),
+            PopupEventResult::Handled
+        ));
+        assert!(d.cards.is_empty());
+        assert!(d.history.snapshot().1.is_empty());
     }
 
     #[test]
@@ -616,7 +704,7 @@ mod tests {
         assert_eq!(d.layout.borrow().body.len(), 60);
         d.offset = d.max_offset(b);
         let row = d.rows(b).next().unwrap().0;
-        let (dismiss, open) = Drawer::buttons(row);
+        let (open, dismiss) = Drawer::buttons(row);
         assert!(open.y + HEADER < b.height);
         assert!(matches!(
             click(&mut d, b, open.x + 1., open.y + HEADER + 1.),

@@ -104,14 +104,24 @@ impl NotificationHistory {
     }
 
     pub fn dismiss(&self, key: u64) -> bool {
+        self.dismiss_many([key]) != 0
+    }
+
+    /// Dismiss the cards shown by the drawer together, without sweeping in later arrivals.
+    pub fn dismiss_many(&self, keys: impl IntoIterator<Item = u64>) -> usize {
+        let keys: std::collections::HashSet<_> = keys.into_iter().collect();
+        if keys.is_empty() {
+            return 0;
+        }
         let mut state = self.0.lock().expect("notification history lock");
-        let Some(index) = state.cards.iter().position(|card| card.key == key) else {
-            return false;
-        };
-        Arc::make_mut(&mut state.cards).remove(index);
-        state.open_targets.remove(&key);
-        state.revision = state.revision.wrapping_add(1);
-        true
+        let old_len = state.cards.len();
+        Arc::make_mut(&mut state.cards).retain(|card| !keys.contains(&card.key));
+        let removed = old_len - state.cards.len();
+        if removed != 0 {
+            state.open_targets.retain(|key, _| !keys.contains(key));
+            state.revision = state.revision.wrapping_add(1);
+        }
+        removed
     }
 
     /// Test Open eligibility without making a compositor or D-Bus call.

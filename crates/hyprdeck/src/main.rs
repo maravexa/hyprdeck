@@ -1177,6 +1177,11 @@ impl PointerHandler for AppState {
                         self.find_popup_owner(&event.surface)
                     {
                         self.popup_close.cancel(&output_name, panel_idx);
+                        let input = InputEvent::MouseMove {
+                            x: event.position.0 as f32,
+                            y: event.position.1 as f32,
+                        };
+                        self.dispatch_popup_event(&output_name, panel_idx, input);
                     }
                 }
 
@@ -1189,6 +1194,14 @@ impl PointerHandler for AppState {
                     } else if let Some((output_name, panel_idx)) =
                         self.find_popup_owner(&event.surface)
                     {
+                        if let Some(panel) = self
+                            .app
+                            .outputs
+                            .get_mut(&output_name)
+                            .and_then(|o| o.panels.get_mut(panel_idx))
+                        {
+                            panel.popup.pointer_left();
+                        }
                         // Do not close immediately: separate Wayland surfaces can
                         // emit a brief leave while the pointer crosses their seam.
                         let is_dragging = self

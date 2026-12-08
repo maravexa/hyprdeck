@@ -125,7 +125,9 @@ The drawer keeps up to 256 recent cards. Toast timeouts and an application's
 `CloseNotification` close the toast only; explicitly dismissing a drawer
 card removes it from history too. The drawer runs along the right edge
 between the bars and uses the taskbar's application icon lookup. New cards
-show the local received time. Older saved cards without a time remain blank. Click a
+show the local received time. Older saved cards without a time remain blank.
+Hover over the header × to preview which cards it will clear. Click × to
+clear them, or use Escape or the bell to close without clearing. Click a
 card to show all of its saved text, then choose **Dismiss** or **Open**.
 Open uses the application's own default notification action when available,
 or switches to a single verified sender window. It is disabled when neither

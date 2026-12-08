@@ -1,8 +1,9 @@
 # HyprDeck agent handoff
 
-Status: the in-process session authority is implemented and tested. The panel
-overlay, input transport, Stop button and UI adapters below are not yet wired
-into the live desktop. The existing [FestQuest verification workflow][qa]
+Status: session authority, the supervised local adapter pipe and the
+noninteractive cue renderer are implemented and tested in isolation. The panel
+surfaces, actual Stop button and real app adapters are not yet wired into the
+desktop. No user input is captured or injected by this foundation. The existing [FestQuest verification workflow][qa]
 can already pair a real game response with the selected compositor window.
 
 ## What the user sees
@@ -29,8 +30,10 @@ Start from the user's requested troubleshooting and one exact live window.
 Bind the grant to compositor instance, window, PID and process start time.
 Only a trusted, current compositor observation may authorize a dispatch.
 Moving the window updates the cue; reusing a window address or PID never
-inherits control. Focus loss pauses without stealing focus. Only local user
-interaction resumes it. Session closure, target loss or expiry revoke it.
+inherits control. The writer is revoked on focus loss and does not regain access
+when focus returns. A new local handoff creates a new process and generation.
+The panel must reconcile fresh observations independently of the controller;
+session closure, target loss or expiry revoke the writer.
 
 The local input broker and the panel must share the same authority. Stop
 must invalidate the grant first, cancel queued operations, release held virtual
@@ -38,7 +41,11 @@ buttons or keys, and terminate only the per-handoff input writer if it does not
 exit. An effect already delivered cannot be undone. Do not kill the app, the
 compositor, or other agent work. A stalled model, blocked UI adapter or lost
 connection must not block the Stop path. Do not expose a network listener,
-global input stream or generic command-execution interface.
+global input stream or generic command-execution interface. The broker accepts
+at most one pending named-action handle. It uses private pipes, requires the
+trusted adapter to acknowledge the matching handle after verifying the effect,
+and does not retry unacknowledged actions. Adapter qualification must rule out
+forking privileged children and holding global input.
 
 ## Semantic actions
 

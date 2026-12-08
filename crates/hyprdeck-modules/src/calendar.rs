@@ -1,18 +1,21 @@
 //! Calendar module — displays the current date.
 //!
 //! Supports three display systems: Gregorian (default), Discordian, and Custom.
-//! The popup renders a self-contained month/season grid using the table widget.
+//! The popup renders an interactive month/season grid in Time Details.
 
-use chrono::{DateTime, Datelike as _, Local, NaiveDate};
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, Weekday};
 use serde::Deserialize;
 
-use hyprdeck_core::widgets::{CellStyle, TableCell, TableConfig, compute_table_size, draw_table};
 use hyprdeck_core::{
-    ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, PanelModule, Pixmap,
-    PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
+    ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, MouseButton,
+    PanelModule, Pixmap, Point, PopupContent, PopupEventResult, Rect, Size, ThemeContext,
+    UpdateContext,
 };
 
 use crate::render_utils;
+
+mod model;
+use model::{DiscordianDate, FederalHoliday, Period, View, to_discordian};
 
 // ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -27,7 +30,7 @@ pub enum CalendarSystem {
 }
 
 /// Configuration for the calendar / date display module.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CalendarConfig {
     /// Calendar system to display.
     #[serde(default)]
@@ -38,8 +41,31 @@ pub struct CalendarConfig {
     /// First day of the week: "monday" or "sunday".
     #[serde(default = "default_first_day")]
     pub first_day: String,
+    /// Number of letters displayed in a weekday heading.
+    #[serde(default)]
+    pub weekday_labels: WeekdayLabels,
     /// Custom strftime format for Gregorian display (overrides default).
     pub date_format: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WeekdayLabels {
+    #[default]
+    Short,
+    Single,
+}
+
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        Self {
+            system: CalendarSystem::default(),
+            show_week_numbers: false,
+            first_day: default_first_day(),
+            weekday_labels: WeekdayLabels::default(),
+            date_format: None,
+        }
+    }
 }
 
 fn default_first_day() -> String {
@@ -116,49 +142,6 @@ impl CalendarModule {
     }
 }
 
-// ── Discordian calendar (display string) ───────────────────────────────────────
-
-fn is_leap_year(year: i32) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-/// Convert a Gregorian date to its Discordian equivalent as a display string.
-///
-/// Reference: <https://en.wikipedia.org/wiki/Discordian_calendar>
-fn to_discordian(date: NaiveDate) -> String {
-    let year = date.year() + 1166;
-    let doy = date.ordinal() as i32;
-    let leap = is_leap_year(date.year());
-
-    if leap && date.month() == 2 && date.day() == 29 {
-        return format!("St. Tib's Day, YOLD {year}");
-    }
-
-    let doy = if leap && doy > 60 { doy - 1 } else { doy };
-
-    const SEASONS: [&str; 5] = [
-        "Chaos",
-        "Discord",
-        "Confusion",
-        "Bureaucracy",
-        "The Aftermath",
-    ];
-    const DAYS: [&str; 5] = [
-        "Sweetmorn",
-        "Boomtime",
-        "Pungenday",
-        "Prickle-Prickle",
-        "Setting Orange",
-    ];
-
-    let idx = doy - 1;
-    let season = SEASONS[(idx / 73) as usize];
-    let season_day = (idx % 73) + 1;
-    let weekday = DAYS[(idx % 5) as usize];
-
-    format!("{weekday}, {season} {season_day}, YOLD {year}")
-}
-
 impl PanelModule for CalendarModule {
     fn id(&self) -> &str {
         "calendar"
@@ -219,9 +202,23 @@ impl PanelModule for CalendarModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        let mut popup = CalendarPopup::new(&self.config.system);
-        popup.set_spacious(self.fill_popup_width);
-        Some(Box::new(popup))
+        Some(Box::new(CalendarPopup::for_date(
+            &self.config,
+            self.fill_popup_width,
+            false,
+            self.last_date.unwrap_or_else(|| Local::now().date_naive()),
+        )))
+    }
+
+    fn supplementary_popup_content(&self, id: &str) -> Option<Box<dyn PopupContent>> {
+        (id == "calendar-expanded" && self.fill_popup_width).then(|| {
+            Box::new(CalendarPopup::for_date(
+                &self.config,
+                true,
+                true,
+                self.last_date.unwrap_or_else(|| Local::now().date_naive()),
+            )) as Box<dyn PopupContent>
+        })
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -256,6 +253,16 @@ impl PanelModule for CalendarModule {
                     field_type: ConfigFieldType::Boolean { default: false },
                 },
                 ConfigField {
+                    key: "weekday_labels".to_owned(),
+                    label: "Weekday labels".to_owned(),
+                    description: "Use three letters (short) or one letter (single) for weekdays."
+                        .to_owned(),
+                    field_type: ConfigFieldType::Choice {
+                        options: vec!["short".to_owned(), "single".to_owned()],
+                        default: "short".to_owned(),
+                    },
+                },
+                ConfigField {
                     key: "first_day".to_owned(),
                     label: "First day of week".to_owned(),
                     description: "Whether the week starts on Monday or Sunday.".to_owned(),
@@ -269,331 +276,737 @@ impl PanelModule for CalendarModule {
     }
 }
 
-// ── Gregorian calendar data ────────────────────────────────────────────────────
-
-fn gregorian_month_table(
-    year: i32,
-    month: u32,
-    today: Option<u32>,
-) -> (TableConfig, Vec<Vec<TableCell>>) {
-    let config = TableConfig {
-        columns: 7,
-        column_headers: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-        title: Some(format!("{} {}", gregorian_month_name(month), year)),
-        cell_width: 32.0,
-        cell_height: 26.0,
-        title_height: 30.0,
-        header_height: 24.0,
-        cell_font_size: 13.0,
-        header_font_size: 11.0,
-        title_font_size: 14.0,
-        highlight_radius: 4.0,
-    };
-
-    let first_day = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
-    let first_weekday = first_day.weekday().num_days_from_sunday() as usize;
-    let days_in_month = days_in_gregorian_month(year, month);
-
-    let mut rows: Vec<Vec<TableCell>> = Vec::new();
-    let mut current_row: Vec<TableCell> = Vec::new();
-
-    // Leading blanks
-    for _ in 0..first_weekday {
-        current_row.push(TableCell::default());
-    }
-
-    // Day cells
-    for day in 1..=days_in_month {
-        let style = if today == Some(day) {
-            CellStyle::Highlighted
-        } else {
-            CellStyle::Normal
-        };
-        current_row.push(TableCell {
-            text: day.to_string(),
-            style,
-        });
-        if current_row.len() == 7 {
-            rows.push(current_row);
-            current_row = Vec::new();
-        }
-    }
-
-    // Trailing blanks to fill the last row
-    if !current_row.is_empty() {
-        while current_row.len() < 7 {
-            current_row.push(TableCell::default());
-        }
-        rows.push(current_row);
-    }
-
-    (config, rows)
-}
-
-fn days_in_gregorian_month(year: i32, month: u32) -> u32 {
-    let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    };
-    let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
-    next.unwrap().signed_duration_since(first).num_days() as u32
-}
-
-fn gregorian_month_name(month: u32) -> &'static str {
-    match month {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        12 => "December",
-        _ => "Unknown",
-    }
-}
-
-// ── Discordian calendar data ───────────────────────────────────────────────────
-
-const DISCORDIAN_SEASONS: [&str; 5] = [
-    "Chaos",
-    "Discord",
-    "Confusion",
-    "Bureaucracy",
-    "The Aftermath",
-];
-
-const DISCORDIAN_WEEKDAYS: [&str; 5] = ["SM", "BT", "PD", "PP", "SO"];
-
-fn discordian_season_table(
-    year: i32,
-    season_index: usize,
-    today_season_day: Option<u32>,
-) -> (TableConfig, Vec<Vec<TableCell>>) {
-    let yold = year + 1166;
-
-    let config = TableConfig {
-        columns: 5,
-        column_headers: DISCORDIAN_WEEKDAYS.iter().map(|s| s.to_string()).collect(),
-        title: Some(format!(
-            "{}, YOLD {}",
-            DISCORDIAN_SEASONS[season_index], yold
-        )),
-        cell_width: 38.0,
-        cell_height: 26.0,
-        title_height: 30.0,
-        header_height: 24.0,
-        cell_font_size: 13.0,
-        header_font_size: 11.0,
-        title_font_size: 14.0,
-        highlight_radius: 4.0,
-    };
-
-    let mut rows: Vec<Vec<TableCell>> = Vec::new();
-    let mut current_row: Vec<TableCell> = Vec::new();
-
-    for day in 1..=73u32 {
-        let style = if today_season_day == Some(day) {
-            CellStyle::Highlighted
-        } else {
-            CellStyle::Normal
-        };
-        current_row.push(TableCell {
-            text: day.to_string(),
-            style,
-        });
-        if current_row.len() == 5 {
-            rows.push(current_row);
-            current_row = Vec::new();
-        }
-    }
-
-    // Trailing blanks (73 = 14×5 + 3, so last row has 3 days + 2 blanks)
-    if !current_row.is_empty() {
-        while current_row.len() < 5 {
-            current_row.push(TableCell::default());
-        }
-        rows.push(current_row);
-    }
-
-    (config, rows)
-}
-
-/// Compute the current Discordian season index (0–4) and day within that season (1–73).
-///
-/// On St. Tib's Day (Feb 29 of a leap year) returns (0, 59) as a best-effort
-/// approximation — the intercalary day sits between Chaos 59 and Chaos 60.
-fn gregorian_to_discordian_season(date: NaiveDate) -> (usize, u32) {
-    let doy = date.ordinal(); // 1-based
-    let leap = is_leap_year(date.year());
-
-    if leap && date.month() == 2 && date.day() == 29 {
-        return (0, 59);
-    }
-
-    let doy = if leap && doy > 60 { doy - 1 } else { doy };
-
-    let season_index = ((doy - 1) / 73) as usize;
-    let season_day = ((doy - 1) % 73) + 1;
-    (season_index, season_day)
-}
-
 // ── Calendar popup ─────────────────────────────────────────────────────────────
 
-/// Popup content for the calendar module — renders a self-contained grid using the table widget.
+const CYAN: [u8; 4] = [106, 222, 250, 255];
+const GRID: [u8; 4] = [101, 137, 168, 112];
+const DETAIL_BG: [u8; 4] = [7, 23, 44, 126];
+const EMPHASIS: [u8; 4] = [55, 138, 175, 88];
+const HEADER: f32 = 36.;
+const WEEKDAY_HEADER: f32 = 26.;
+const MENU_ROW: f32 = 28.;
+const MENU_HEIGHT: f32 = 2. * MENU_ROW + 4.;
+const TIB_ROW: f32 = 28.;
+const DETAIL_GAP: f32 = 8.;
+const DETAIL_HEIGHT: f32 = 76.;
+const INSET: f32 = 6.;
+
 pub struct CalendarPopup {
-    config: TableConfig,
-    rows: Vec<Vec<TableCell>>,
-    fill_width: bool,
-    system: CalendarSystem,
-    date: NaiveDate,
+    today: NaiveDate,
+    selected: NaiveDate,
+    view: View,
+    period: Period,
+    cells: Vec<Option<NaiveDate>>,
+    federal: Vec<FederalHoliday>,
+    expanded: bool,
+    menu_focus: Option<View>,
+    hover: Option<CalendarAction>,
+    spacious: bool,
+    first_day: Weekday,
+    show_week_numbers: bool,
+    weekday_labels: WeekdayLabels,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CalendarAction {
+    Heading,
+    Previous,
+    Next,
+    Select(NaiveDate),
+    Collapse,
+    Choose(View),
+}
+
+#[derive(Clone, Copy)]
+struct CalendarLayout {
+    period: Rect,
+    heading: Rect,
+    previous: Rect,
+    next: Rect,
+    year: Rect,
+    grid: Rect,
+    cell_width: f32,
+    cell_height: f32,
+    week_number_width: f32,
+    menu: Rect,
+    tib: Rect,
+    details: Rect,
+}
+
+impl CalendarLayout {
+    fn weekday_cell(self, column: usize) -> Rect {
+        Rect::new(
+            self.grid.x + self.week_number_width + column as f32 * self.cell_width,
+            self.grid.y,
+            self.cell_width,
+            WEEKDAY_HEADER,
+        )
+    }
+
+    fn day_cell(self, column: usize, row: usize) -> Rect {
+        Rect::new(
+            self.weekday_cell(column).x,
+            self.grid.y + WEEKDAY_HEADER + row as f32 * self.cell_height,
+            self.cell_width,
+            self.cell_height,
+        )
+    }
+
+    fn menu_row(self, index: usize) -> Rect {
+        Rect::new(
+            self.menu.x + 2.,
+            self.menu.y + 2. + index as f32 * MENU_ROW,
+            self.menu.width - 4.,
+            MENU_ROW,
+        )
+    }
+
+    fn collapse(self) -> Rect {
+        Rect::new(
+            self.details.x + self.details.width - 36.,
+            self.details.y,
+            36.,
+            30.,
+        )
+    }
 }
 
 impl CalendarPopup {
     pub fn new(system: &CalendarSystem) -> Self {
-        Self::for_date(system, Local::now().date_naive())
+        let config = CalendarConfig {
+            system: system.clone(),
+            ..CalendarConfig::default()
+        };
+        Self::for_date(&config, false, false, Local::now().date_naive())
     }
 
-    fn set_spacious(&mut self, spacious: bool) {
-        self.fill_width = spacious;
-        if spacious {
-            self.config.cell_height = 36.;
-            self.config.title_height = 34.;
-            self.config.header_height = 28.;
-        }
-    }
-
-    fn for_date(system: &CalendarSystem, now: NaiveDate) -> Self {
-        let (config, rows) = match system {
-            CalendarSystem::Gregorian => {
-                gregorian_month_table(now.year(), now.month(), Some(now.day()))
-            }
-            CalendarSystem::Discordian => {
-                let date = now;
-                let (season_idx, season_day) = gregorian_to_discordian_season(date);
-                discordian_season_table(now.year(), season_idx, Some(season_day))
-            }
-            CalendarSystem::Custom => {
-                gregorian_month_table(now.year(), now.month(), Some(now.day()))
-            }
+    fn for_date(config: &CalendarConfig, spacious: bool, expanded: bool, today: NaiveDate) -> Self {
+        let view = if matches!(config.system, CalendarSystem::Discordian) {
+            View::Discordian
+        } else {
+            View::Gregorian
+        };
+        let period = view.period(today);
+        let first_day = if config.first_day.eq_ignore_ascii_case("sunday") {
+            Weekday::Sun
+        } else {
+            Weekday::Mon
         };
         Self {
-            config,
-            rows,
-            fill_width: false,
-            system: system.clone(),
-            date: now,
+            today,
+            selected: today,
+            view,
+            period,
+            cells: period.grid(first_day),
+            federal: period.holidays(),
+            expanded,
+            menu_focus: None,
+            hover: None,
+            spacious,
+            first_day,
+            show_week_numbers: config.show_week_numbers,
+            weekday_labels: config.weekday_labels,
         }
+    }
+
+    fn select(&mut self, date: NaiveDate) {
+        self.selected = date;
+        let period = self.view.period(date);
+        if period != self.period {
+            self.period = period;
+            self.cells = period.grid(self.first_day);
+            self.federal = period.holidays();
+        }
+    }
+
+    fn cell_height(&self) -> f32 {
+        match (self.view, self.spacious) {
+            (View::Gregorian, true) => 34.,
+            (View::Gregorian, false) => 22.,
+            (View::Discordian, true) => 20.,
+            (View::Discordian, false) => 18.,
+        }
+    }
+
+    fn layout(&self, bounds: Rect) -> CalendarLayout {
+        let left = bounds.x + INSET;
+        let right = bounds.x + bounds.width - INSET;
+        let width = (right - left).max(0.);
+        let arrow = 24.;
+        let center = bounds.x + bounds.width / 2.;
+        // Leave space for Calendar + chevron and YOLD 0000 even in a narrow popup.
+        let half_period = ((bounds.width / 2.) - 103.).clamp(24., 68.);
+        let period = Rect::new(center - half_period, bounds.y, 2. * half_period, HEADER);
+        let previous = Rect::new(period.x - arrow, bounds.y, arrow, HEADER);
+        let next = Rect::new(center + half_period, bounds.y, arrow, HEADER);
+        let show_menu = self.menu_focus.is_some();
+        let menu_height = if show_menu { MENU_HEIGHT } else { 0. };
+        let menu = Rect::new(left, bounds.y + HEADER, 172.0_f32.min(width), menu_height);
+        let rows = self.cells.len() / self.period.cols();
+        let cell_height = self.cell_height();
+        let grid_height = WEEKDAY_HEADER + rows as f32 * cell_height;
+        let grid = Rect::new(left, menu.y + menu_height, width, grid_height);
+        let week_number_width = if self.show_week_numbers && self.view == View::Gregorian {
+            23.
+        } else {
+            0.
+        };
+        let tib = Rect::new(
+            left,
+            grid.y + grid_height,
+            width,
+            if self.period.intercalary().is_some() {
+                TIB_ROW
+            } else {
+                0.
+            },
+        );
+        let details = Rect::new(
+            left,
+            tib.y + tib.height + DETAIL_GAP,
+            width,
+            if self.expanded { DETAIL_HEIGHT } else { 0. },
+        );
+        CalendarLayout {
+            period,
+            heading: Rect::new(left, bounds.y, (previous.x - left).max(0.), HEADER),
+            previous,
+            next,
+            year: Rect::new(
+                next.x + next.width,
+                bounds.y,
+                (right - next.x - next.width).max(0.),
+                HEADER,
+            ),
+            grid,
+            cell_width: (width - week_number_width).max(0.) / self.period.cols() as f32,
+            cell_height,
+            week_number_width,
+            menu,
+            tib,
+            details,
+        }
+    }
+
+    fn holiday(&self, date: NaiveDate) -> bool {
+        match self.view {
+            View::Gregorian => self.federal.iter().any(|h| h.is_on(date)),
+            View::Discordian => DiscordianDate::from_gregorian(date).holiday().is_some(),
+        }
+    }
+
+    fn details(&self) -> (String, String, String) {
+        let date = self.selected;
+        let gregorian = date.format("%A, %B %-d, %Y").to_string();
+        match self.view {
+            View::Gregorian => {
+                if let Some(holiday) = self.federal.iter().find(|h| h.is_on(date)) {
+                    let name = if holiday.actual == date {
+                        holiday.name.to_owned()
+                    } else {
+                        format!("{} (observed)", holiday.name)
+                    };
+                    let extra = if holiday.observed == holiday.actual {
+                        "U.S. federal holiday".to_owned()
+                    } else if holiday.actual == date {
+                        format!(
+                            "Federally observed {}",
+                            holiday.observed.format("%a, %b %-d, %Y")
+                        )
+                    } else {
+                        format!(
+                            "Holiday falls on {}",
+                            holiday.actual.format("%a, %b %-d, %Y")
+                        )
+                    };
+                    (gregorian, name, extra)
+                } else {
+                    (
+                        gregorian,
+                        "No U.S. federal holiday".to_owned(),
+                        String::new(),
+                    )
+                }
+            }
+            View::Discordian => {
+                let dd = DiscordianDate::from_gregorian(date);
+                let holiday = match dd {
+                    DiscordianDate::StTib => "Leap day between Chaos 59 and 60".to_owned(),
+                    _ => dd.holiday().unwrap_or("No Discordian holy day").to_owned(),
+                };
+                (to_discordian(date), holiday, gregorian)
+            }
+        }
+    }
+
+    fn hit(&self, point: Point, layout: CalendarLayout) -> Option<CalendarAction> {
+        if !self.spacious {
+            return None;
+        }
+        if layout.heading.contains(point) {
+            return Some(CalendarAction::Heading);
+        }
+        if self.menu_focus.is_some() {
+            return [View::Gregorian, View::Discordian]
+                .into_iter()
+                .enumerate()
+                .find(|(i, _)| layout.menu_row(*i).contains(point))
+                .map(|(_, view)| CalendarAction::Choose(view));
+        }
+        if layout.previous.contains(point) {
+            return Some(CalendarAction::Previous);
+        }
+        if layout.next.contains(point) {
+            return Some(CalendarAction::Next);
+        }
+        if self.expanded && layout.collapse().contains(point) {
+            return Some(CalendarAction::Collapse);
+        }
+        if layout.tib.contains(point)
+            && let Some(tib) = self.period.intercalary()
+        {
+            return Some(CalendarAction::Select(tib));
+        }
+        if layout.grid.contains(point) && layout.cell_width > 0. {
+            let cols = self.period.cols();
+            let x = point.x - layout.grid.x - layout.week_number_width;
+            let y = point.y - layout.grid.y - WEEKDAY_HEADER;
+            if x >= 0. && y >= 0. {
+                let column = ((x / layout.cell_width) as usize).min(cols - 1);
+                let row = (y / layout.cell_height) as usize;
+                return self
+                    .cells
+                    .get(row * cols + column)
+                    .copied()
+                    .flatten()
+                    .map(CalendarAction::Select);
+            }
+        }
+        None
+    }
+
+    fn activate(&mut self, action: CalendarAction) {
+        self.hover = None;
+        match action {
+            CalendarAction::Heading if !self.expanded => self.expanded = true,
+            CalendarAction::Heading => {
+                self.menu_focus = if self.menu_focus.is_some() {
+                    None
+                } else {
+                    Some(self.view)
+                };
+            }
+            CalendarAction::Previous | CalendarAction::Next => {
+                if let Some(date) = self
+                    .view
+                    .jump(self.selected, action == CalendarAction::Next)
+                {
+                    self.select(date);
+                }
+            }
+            CalendarAction::Select(date) => {
+                self.expanded = true;
+                self.select(date);
+            }
+            CalendarAction::Collapse => {
+                self.expanded = false;
+                self.menu_focus = None;
+            }
+            CalendarAction::Choose(view) => {
+                self.view = view;
+                self.menu_focus = None;
+                self.select(self.selected);
+            }
+        }
+    }
+
+    fn keyboard(&mut self, key: u32) -> PopupEventResult {
+        const ESCAPE: u32 = 0xff1b;
+        const RETURN: u32 = 0xff0d;
+        const SPACE: u32 = 0x20;
+        const HOME: u32 = 0xff50;
+        const LEFT: u32 = 0xff51;
+        const UP: u32 = 0xff52;
+        const RIGHT: u32 = 0xff53;
+        const DOWN: u32 = 0xff54;
+        const PAGE_UP: u32 = 0xff55;
+        const PAGE_DOWN: u32 = 0xff56;
+        if let Some(focus) = self.menu_focus {
+            match key {
+                ESCAPE => self.menu_focus = None,
+                UP | DOWN | LEFT | RIGHT => self.menu_focus = Some(focus.other()),
+                RETURN | SPACE => self.activate(CalendarAction::Choose(focus)),
+                _ => return PopupEventResult::Ignored,
+            }
+        } else {
+            let action = match key {
+                RETURN | SPACE => CalendarAction::Heading,
+                ESCAPE if self.expanded => CalendarAction::Collapse,
+                PAGE_UP => CalendarAction::Previous,
+                PAGE_DOWN => CalendarAction::Next,
+                HOME => CalendarAction::Select(self.today),
+                LEFT | RIGHT | UP | DOWN if self.expanded => {
+                    let step = match key {
+                        LEFT => -1,
+                        RIGHT => 1,
+                        UP => -(self.period.cols() as i32),
+                        _ => self.period.cols() as i32,
+                    };
+                    let Some(date) = self.view.move_days(self.selected, step) else {
+                        return PopupEventResult::Ignored;
+                    };
+                    CalendarAction::Select(date)
+                }
+                _ => return PopupEventResult::Ignored,
+            };
+            self.activate(action);
+        }
+        PopupEventResult::Handled
+    }
+
+    fn paint_header(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
+        let fg = theme.colors.foreground;
+        let font = &theme.fonts.family;
+        let size = if self.spacious { 14. } else { 12. };
+        let title = "Calendar";
+        let title_width = render_utils::measure_text_line(title, font, size);
+        render_utils::draw_text(canvas, title, l.heading, font, size, CYAN);
+        if self.spacious {
+            if l.heading.width > title_width + 8. {
+                let p = Point::new(l.heading.x + title_width + 7., l.heading.center().y);
+                draw_chevron(
+                    canvas,
+                    p,
+                    0.,
+                    if self.menu_focus.is_some() { -1. } else { 1. },
+                    CYAN,
+                );
+            }
+            for (rect, action, direction) in [
+                (l.previous, CalendarAction::Previous, -1.),
+                (l.next, CalendarAction::Next, 1.),
+            ] {
+                if self.hover == Some(action) {
+                    render_utils::fill_rounded_rect(
+                        canvas,
+                        rect.inset(6., 0., 6., 0.),
+                        EMPHASIS,
+                        4.,
+                    );
+                }
+                draw_chevron(canvas, rect.center(), direction, 0., fg);
+            }
+            if self.hover == Some(CalendarAction::Heading) {
+                render_utils::fill_rect(
+                    canvas,
+                    Rect::new(l.heading.x, l.heading.y + HEADER - 6., title_width, 1.),
+                    CYAN,
+                );
+            }
+        }
+        render_utils::draw_text_centered_bold(
+            canvas,
+            self.period.title(),
+            l.period,
+            font,
+            size,
+            fg,
+        );
+        let year = self.period.year_label();
+        let year_width = render_utils::measure_text_line(&year, font, 12.)
+            .ceil()
+            .min(l.year.width);
+        render_utils::draw_text(
+            canvas,
+            &year,
+            Rect::new(
+                l.year.x + l.year.width - year_width,
+                l.year.y,
+                year_width,
+                l.year.height,
+            ),
+            font,
+            12.,
+            fg,
+        );
+    }
+
+    fn paint_grid(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
+        let fg = theme.colors.foreground;
+        let font = &theme.fonts.family;
+        let dim = render_utils::dim_color(fg, 0.72);
+        let cols = self.period.cols();
+        let rows = self.cells.len() / cols;
+        let today_column = (self.view.period(self.today) == self.period)
+            .then(|| self.period.weekday_column(self.today, self.first_day))
+            .flatten();
+        let weekdays = self
+            .period
+            .weekday_labels(self.first_day, self.weekday_labels == WeekdayLabels::Single);
+        for (column, label) in weekdays.iter().enumerate() {
+            let rect = l.weekday_cell(column);
+            if today_column == Some(column) {
+                render_utils::draw_text_centered_bold(canvas, label, rect, font, 12., CYAN);
+            } else {
+                render_utils::draw_text_centered(canvas, label, rect, font, 12., dim);
+            }
+        }
+        for row in 0..=rows {
+            let y = l.grid.y + WEEKDAY_HEADER + row as f32 * l.cell_height;
+            render_utils::fill_rect(
+                canvas,
+                Rect::new(l.grid.x, y.round(), l.grid.width, 1.),
+                GRID,
+            );
+        }
+        for column in if l.week_number_width > 0. { 0 } else { 1 }..cols {
+            let x = l.weekday_cell(column).x.round();
+            render_utils::fill_rect(canvas, Rect::new(x, l.grid.y, 1., l.grid.height), GRID);
+        }
+        if l.week_number_width > 0. {
+            let week_rect = |row: Rect| Rect::new(l.grid.x, row.y, l.week_number_width, row.height);
+            render_utils::draw_text_centered(
+                canvas,
+                "Wk",
+                week_rect(l.weekday_cell(0)),
+                font,
+                10.,
+                dim,
+            );
+            for (row, week) in self.cells.chunks(cols).enumerate() {
+                // Pick the ISO week with the majority of days when Sunday is first.
+                let anchor = week.iter().enumerate().find_map(|(column, date)| {
+                    date.and_then(|d| {
+                        d.checked_add_signed(chrono::TimeDelta::days(3 - column as i64))
+                    })
+                });
+                if let Some(anchor) = anchor {
+                    render_utils::draw_text_centered(
+                        canvas,
+                        &anchor.iso_week().week().to_string(),
+                        week_rect(l.day_cell(0, row)),
+                        font,
+                        10.,
+                        dim,
+                    );
+                }
+            }
+        }
+        for (index, date) in self.cells.iter().enumerate() {
+            let Some(date) = *date else {
+                continue;
+            };
+            let cell = l.day_cell(index % cols, index / cols);
+            let day = match self.view {
+                View::Gregorian => date.day(),
+                View::Discordian => DiscordianDate::from_gregorian(date).position().1,
+            };
+            self.paint_day(canvas, theme, cell, date, &day.to_string());
+        }
+        if let Some(date) = self.period.intercalary() {
+            self.paint_day(
+                canvas,
+                theme,
+                l.tib.inset(4., 0., 0., 0.),
+                date,
+                "St. Tib's Day",
+            );
+        }
+    }
+
+    fn paint_day(
+        &self,
+        canvas: &mut Pixmap,
+        theme: &ThemeContext,
+        cell: Rect,
+        date: NaiveDate,
+        label: &str,
+    ) {
+        let today = date == self.today;
+        let selected = date == self.selected && self.expanded;
+        let holy = self.holiday(date);
+        let inset = cell.inset(2., 3., 2., 3.);
+        if today || selected || self.hover == Some(CalendarAction::Select(date)) {
+            render_utils::fill_rounded_rect(canvas, inset, EMPHASIS, 4.);
+        }
+        if holy || selected {
+            let color = if holy { CYAN } else { [137, 181, 207, 188] };
+            render_utils::stroke_rounded_rect(canvas, inset, color, 4., 1.);
+        }
+        let font = &theme.fonts.family;
+        if today {
+            render_utils::draw_text_centered_bold(canvas, label, cell, font, 13., CYAN);
+        } else {
+            render_utils::draw_text_centered(
+                canvas,
+                label,
+                cell,
+                font,
+                13.,
+                theme.colors.foreground,
+            );
+        }
+    }
+
+    fn paint_details(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
+        let fg = theme.colors.foreground;
+        let font = &theme.fonts.family;
+        let (title, holiday, extra) = self.details();
+        let box_ = l.details;
+        render_utils::fill_rounded_rect(canvas, box_, DETAIL_BG, 5.);
+        let color = if self.hover == Some(CalendarAction::Collapse) {
+            CYAN
+        } else {
+            fg
+        };
+        draw_chevron(canvas, l.collapse().center(), 0., -1., color);
+        for (label, available, y, size, color) in [
+            (&title, box_.width - 47., 3., 13., fg),
+            (
+                &holiday,
+                box_.width - 20.,
+                26.,
+                12.,
+                if self.holiday(self.selected) {
+                    CYAN
+                } else {
+                    render_utils::dim_color(fg, 0.75)
+                },
+            ),
+            (
+                &extra,
+                box_.width - 20.,
+                48.,
+                11.,
+                render_utils::dim_color(fg, 0.72),
+            ),
+        ] {
+            if !label.is_empty() && available > 0. {
+                let rect = Rect::new(box_.x + 10., box_.y + y, available, 25.);
+                render_utils::draw_text_ellipsis(canvas, label, rect, font, size, color);
+            }
+        }
+    }
+
+    fn paint_menu(&self, canvas: &mut Pixmap, theme: &ThemeContext, l: CalendarLayout) {
+        let Some(focus) = self.menu_focus else {
+            return;
+        };
+        let fg = theme.colors.foreground;
+        let font = &theme.fonts.family;
+        render_utils::fill_rounded_rect(canvas, l.menu, DETAIL_BG, 5.);
+        render_utils::stroke_rounded_rect(canvas, l.menu.inset(0.5, 0.5, 0.5, 0.5), GRID, 5., 1.);
+        for (index, view) in [View::Gregorian, View::Discordian].into_iter().enumerate() {
+            let row = l.menu_row(index);
+            if self.hover == Some(CalendarAction::Choose(view)) || focus == view {
+                render_utils::fill_rounded_rect(canvas, row, EMPHASIS, 4.);
+            }
+            let label = Rect::new(row.x + 10., row.y, (row.width - 30.).max(0.), row.height);
+            let active = self.view == view;
+            render_utils::draw_text(
+                canvas,
+                view.name(),
+                label,
+                font,
+                13.,
+                if active { CYAN } else { fg },
+            );
+            if active {
+                render_utils::fill_circle(
+                    canvas,
+                    Point::new(row.x + row.width - 14., row.center().y),
+                    2.,
+                    CYAN,
+                );
+            }
+        }
+    }
+
+    fn set_today(&mut self, date: NaiveDate) -> bool {
+        if self.today == date {
+            return false;
+        }
+        if self.selected == self.today {
+            self.select(date);
+        }
+        self.today = date;
+        true
+    }
+}
+
+fn draw_chevron(canvas: &mut Pixmap, center: Point, dx: f32, dy: f32, color: [u8; 4]) {
+    let tip = Point::new(center.x + 2. * dx, center.y + 2. * dy);
+    for side in [-1., 1.] {
+        let tail = Point::new(
+            center.x - 2. * dx + 3. * side * dy,
+            center.y - 2. * dy + 3. * side * dx,
+        );
+        render_utils::draw_line(canvas, tail, tip, color, 1.25);
     }
 }
 
 impl PopupContent for CalendarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
-        let table_size = compute_table_size(&self.config, self.rows.len());
-        let padding = if self.fill_width { 12.0 } else { 24.0 };
-        Size::new(table_size.width + padding, table_size.height + padding)
+        let width = if self.spacious { 376. } else { 266. };
+        let l = self.layout(Rect::new(0., 0., width, 0.));
+        let bottom = if self.expanded {
+            l.details.y + l.details.height
+        } else {
+            l.tib.y + l.tib.height
+        };
+        Size::new(width, bottom + INSET)
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let bold_font = theme
-            .fonts
-            .bold_family
-            .as_deref()
-            .unwrap_or(&theme.fonts.family);
-        let mono_font = theme
-            .fonts
-            .mono_family
-            .as_deref()
-            .unwrap_or(&theme.fonts.family);
-
-        let fg = theme.colors.foreground;
-        let header_color = [fg[0], fg[1], fg[2], (fg[3] as f32 * 0.5) as u8];
-
-        let mut config = self.config.clone();
-        let mut grid = bounds;
-        if self.fill_width {
-            // Equal columns span the card, with a small inset at either edge.
-            config.cell_width = (bounds.width - 12.).max(0.) / config.columns as f32;
-            let scale = (config.cell_width / 26.).clamp(0.5, 1.);
-            config.cell_font_size *= scale;
-            config.header_font_size *= scale;
-            if let Some(period) = config.title.take() {
-                let title_width = bounds.width.min(108.);
-                let y = bounds.y + 4.;
-                render_utils::draw_text(
-                    canvas,
-                    "Calendar",
-                    Rect::new(bounds.x + 6., y, title_width, config.title_height),
-                    &theme.fonts.family,
-                    14.,
-                    [106, 222, 250, 255],
-                );
-                let available = (bounds.width - title_width - 12.).max(0.);
-                let measured =
-                    (render_utils::measure_text_line(&period, bold_font, 14.) + 2.).ceil();
-                let period_width = measured.min(available);
-                let draw_period = if measured <= available {
-                    render_utils::draw_text
-                } else {
-                    render_utils::draw_text_ellipsis
-                };
-                draw_period(
-                    canvas,
-                    &period,
-                    Rect::new(
-                        (bounds.x + bounds.width) - 6. - period_width,
-                        y,
-                        period_width,
-                        config.title_height,
-                    ),
-                    bold_font,
-                    14.,
-                    fg,
-                );
-                grid.y += config.title_height;
-                grid.height -= config.title_height;
-            }
+        let l = self.layout(bounds);
+        self.paint_header(canvas, theme, l);
+        self.paint_grid(canvas, theme, l);
+        if self.expanded {
+            self.paint_details(canvas, theme, l);
         }
-        draw_table(
-            canvas,
-            grid,
-            &config,
-            &self.rows,
-            theme.colors.foreground,
-            theme.colors.background,
-            theme.colors.accent,
-            header_color,
-            theme.colors.foreground,
-            &theme.fonts.family,
-            bold_font,
-            mono_font,
-        );
+        self.paint_menu(canvas, theme, l);
     }
 
-    fn handle_event(&mut self, _event: &InputEvent, _bounds: Rect) -> PopupEventResult {
-        PopupEventResult::Ignored
+    fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
+        if !self.spacious {
+            return PopupEventResult::Ignored;
+        }
+        match *event {
+            InputEvent::MouseRelease {
+                x,
+                y,
+                button: MouseButton::Left,
+            } => {
+                if let Some(action) = self.hit(Point::new(x, y), self.layout(bounds)) {
+                    self.activate(action);
+                } else if self.menu_focus.take().is_some() {
+                    self.hover = None;
+                } else {
+                    return PopupEventResult::Ignored;
+                }
+                PopupEventResult::Handled
+            }
+            InputEvent::MouseMove { x, y } => {
+                let next = self.hit(Point::new(x, y), self.layout(bounds));
+                if self.hover == next {
+                    return PopupEventResult::Ignored;
+                }
+                self.hover = next;
+                PopupEventResult::Handled
+            }
+            InputEvent::KeyPress { key, modifiers: 0 } => self.keyboard(key),
+            _ => PopupEventResult::Ignored,
+        }
+    }
+
+    fn pointer_left(&mut self) -> bool {
+        self.hover.take().is_some()
     }
 
     fn update(&mut self) -> bool {
-        let today = Local::now().date_naive();
-        if today == self.date {
-            return false;
-        }
-        let mut next = Self::for_date(&self.system, today);
-        next.set_spacious(self.fill_width);
-        *self = next;
-        true
+        self.set_today(Local::now().date_naive())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,106 +1044,154 @@ mod tests {
         assert_eq!(module.display_text, "08.12.2026");
     }
 
-    // ── Discordian display string ──────────────────────────────────────────────
-
-    #[test]
-    fn discordian_jan1_2024() {
-        let s = to_discordian(date(2024, 1, 1));
-        assert_eq!(s, "Sweetmorn, Chaos 1, YOLD 3190");
+    fn bounds() -> Rect {
+        Rect::new(0., 0., 376., 550.)
     }
 
-    #[test]
-    fn discordian_st_tibs_day_2024() {
-        let s = to_discordian(date(2024, 2, 29));
-        assert_eq!(s, "St. Tib's Day, YOLD 3190");
+    fn activate_at(popup: &mut CalendarPopup, point: Point) -> PopupEventResult {
+        popup.handle_event(
+            &InputEvent::MouseRelease {
+                x: point.x,
+                y: point.y,
+                button: MouseButton::Left,
+            },
+            bounds(),
+        )
     }
 
-    #[test]
-    fn discordian_dec31_2024() {
-        let s = to_discordian(date(2024, 12, 31));
-        assert_eq!(s, "Setting Orange, The Aftermath 73, YOLD 3190");
-    }
-
-    #[test]
-    fn discordian_non_leap_mar1() {
-        let s = to_discordian(date(2023, 3, 1));
-        assert!(s.contains("Chaos"), "expected Chaos season, got: {s}");
-    }
-
-    #[test]
-    fn discordian_leap_mar1_shifts_correctly() {
-        let s = to_discordian(date(2024, 3, 1));
-        let s_non_leap = to_discordian(date(2023, 3, 1));
-        let remove_yold = |s: &str| -> String { s.split(", YOLD").next().unwrap_or("").to_owned() };
-        assert_eq!(remove_yold(&s), remove_yold(&s_non_leap));
-    }
-
-    // ── Gregorian table data ───────────────────────────────────────────────────
-
-    #[test]
-    fn gregorian_april_2026() {
-        let (config, rows) = gregorian_month_table(2026, 4, Some(15));
-        assert_eq!(config.columns, 7);
-        assert_eq!(config.title, Some("April 2026".into()));
-        // April 1, 2026 is a Wednesday (index 3 from Sunday)
-        assert_eq!(rows[0][0].text, ""); // Sun
-        assert_eq!(rows[0][1].text, ""); // Mon
-        assert_eq!(rows[0][2].text, ""); // Tue
-        assert_eq!(rows[0][3].text, "1"); // Wed
-        // Day 15 should be highlighted
-        let day15 = rows.iter().flatten().find(|c| c.text == "15").unwrap();
-        assert!(matches!(day15.style, CellStyle::Highlighted));
-    }
-
-    #[test]
-    fn gregorian_february_leap_year() {
-        let (_, rows) = gregorian_month_table(2024, 2, Some(29));
-        let all_days: Vec<&str> = rows
+    fn cell_for(popup: &CalendarPopup, date: NaiveDate) -> Rect {
+        let i = popup
+            .cells
             .iter()
-            .flatten()
-            .filter(|c| !c.text.is_empty())
-            .map(|c| c.text.as_str())
-            .collect();
-        assert_eq!(all_days.last().unwrap(), &"29");
-    }
-
-    // ── Discordian table data ──────────────────────────────────────────────────
-
-    #[test]
-    fn discordian_season_has_73_days() {
-        let (config, rows) = discordian_season_table(2026, 0, Some(1));
-        assert_eq!(config.columns, 5);
-        let all_days: Vec<&str> = rows
-            .iter()
-            .flatten()
-            .filter(|c| !c.text.is_empty())
-            .map(|c| c.text.as_str())
-            .collect();
-        assert_eq!(all_days.len(), 73);
-        assert_eq!(all_days[0], "1");
-        assert_eq!(all_days[72], "73");
+            .position(|value| *value == Some(date))
+            .unwrap();
+        let cols = popup.period.cols();
+        popup.layout(bounds()).day_cell(i % cols, i / cols)
     }
 
     #[test]
-    fn gregorian_to_discordian_jan_1() {
-        let (season, day) = gregorian_to_discordian_season(date(2026, 1, 1));
-        assert_eq!(season, 0); // Chaos
-        assert_eq!(day, 1);
+    fn calendar_compact_header_grid_expansion_and_persistent_config_boundary() {
+        let cfg: CalendarConfig =
+            toml::from_str("weekday_labels = 'single'\nfirst_day='sunday'").unwrap();
+        assert_eq!(cfg.weekday_labels, WeekdayLabels::Single);
+        assert_eq!(
+            CalendarConfig::default().weekday_labels,
+            WeekdayLabels::Short
+        );
+        let mut popup = CalendarPopup::for_date(&cfg, true, false, date(2026, 7, 1));
+        let initial = popup.layout(bounds());
+        assert_eq!(initial.period.center().x, bounds().center().x);
+        assert_eq!(initial.year.x + initial.year.width, bounds().width - INSET);
+        assert_eq!(popup.first_day, Weekday::Sun);
+        assert_eq!(initial.grid.y, HEADER);
+        let july3 = cell_for(&popup, date(2026, 7, 3));
+        assert!(matches!(
+            activate_at(&mut popup, july3.center()),
+            PopupEventResult::Handled
+        ));
+        assert!(popup.expanded);
+        assert_eq!(
+            popup.details(),
+            (
+                "Friday, July 3, 2026".into(),
+                "Independence Day (observed)".into(),
+                "Holiday falls on Sat, Jul 4, 2026".into(),
+            )
+        );
+        let heading = initial.heading.center();
+        assert!(matches!(
+            activate_at(&mut popup, heading),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.menu_focus, Some(View::Gregorian));
+        let menu = popup.layout(bounds());
+        assert_eq!(menu.grid.y, HEADER + MENU_HEIGHT);
+        let row = menu.menu_row(1).center();
+        assert!(matches!(
+            activate_at(&mut popup, row),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.view, View::Discordian);
+        assert_eq!(popup.selected, date(2026, 7, 3));
+        assert_eq!(popup.period.cols(), 5);
+        assert!(popup.menu_focus.is_none());
+        assert_eq!(popup.weekday_labels, WeekdayLabels::Single);
+        let collapse = popup.layout(bounds()).collapse().center();
+        assert!(matches!(
+            activate_at(&mut popup, collapse),
+            PopupEventResult::Handled
+        ));
+        assert!(!popup.expanded);
+        assert!(matches!(
+            activate_at(&mut popup, heading),
+            PopupEventResult::Handled
+        ));
+        assert!(popup.expanded);
+        assert!(popup.menu_focus.is_none());
+        assert!(matches!(cfg.system, CalendarSystem::Gregorian));
     }
 
     #[test]
-    fn gregorian_to_discordian_dec_31() {
-        let (season, day) = gregorian_to_discordian_season(date(2026, 12, 31));
-        assert_eq!(season, 4); // The Aftermath
-        assert_eq!(day, 73);
+    fn keyboard_navigation_and_st_tib_keep_today_separate_from_selection() {
+        let cfg = CalendarConfig {
+            system: CalendarSystem::Discordian,
+            ..CalendarConfig::default()
+        };
+        let mut popup = CalendarPopup::for_date(&cfg, true, true, date(2024, 2, 28));
+        let layout = popup.layout(bounds());
+        assert!(matches!(
+            activate_at(&mut popup, layout.tib.center()),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.selected, date(2024, 2, 29));
+        assert!(popup.details().0.starts_with("St. Tib's Day"));
+        assert!(popup.details().1.contains("between Chaos 59 and 60"));
+        assert!(matches!(popup.keyboard(0xff53), PopupEventResult::Handled));
+        assert_eq!(popup.selected, date(2024, 3, 1));
+        assert!(popup.set_today(date(2024, 2, 29)));
+        assert_eq!(popup.selected, date(2024, 3, 1));
+        assert!(matches!(popup.keyboard(0xff50), PopupEventResult::Handled));
+        assert_eq!(popup.selected, popup.today);
+        assert!(popup.set_today(date(2024, 3, 1)));
+        assert_eq!(popup.selected, popup.today);
+        assert!(matches!(popup.keyboard(0xff0d), PopupEventResult::Handled));
+        assert_eq!(popup.menu_focus, Some(View::Discordian));
+        assert!(matches!(popup.keyboard(0xff52), PopupEventResult::Handled));
+        assert_eq!(popup.menu_focus, Some(View::Gregorian));
+        assert!(matches!(popup.keyboard(0xff0d), PopupEventResult::Handled));
+        assert_eq!(popup.view, View::Gregorian);
+        assert!(matches!(popup.keyboard(0xff56), PopupEventResult::Handled));
+        assert_eq!(popup.selected, date(2024, 4, 1));
     }
 
     #[test]
-    fn days_in_month_correct() {
-        assert_eq!(days_in_gregorian_month(2026, 2), 28);
-        assert_eq!(days_in_gregorian_month(2024, 2), 29); // leap
-        assert_eq!(days_in_gregorian_month(2026, 4), 30);
-        assert_eq!(days_in_gregorian_month(2026, 1), 31);
+    fn a_gregorian_day_can_be_selected_without_activating_a_nearby_grid_cell() {
+        let mut popup =
+            CalendarPopup::for_date(&CalendarConfig::default(), true, false, date(2026, 12, 8));
+        let layout = popup.layout(bounds());
+        // December 2026 starts on Tuesday. Leading and trailing blanks are inert.
+        assert!(matches!(
+            activate_at(&mut popup, layout.day_cell(0, 0).center()),
+            PopupEventResult::Ignored
+        ));
+        assert!(matches!(
+            activate_at(&mut popup, layout.weekday_cell(1).center()),
+            PopupEventResult::Ignored
+        ));
+        let prev = layout.previous.center();
+        assert!(matches!(
+            activate_at(&mut popup, prev),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.selected, date(2026, 11, 8));
+        assert!(!popup.expanded);
+        let nov26 = cell_for(&popup, date(2026, 11, 26));
+        assert!(matches!(
+            activate_at(&mut popup, nov26.center()),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.details().1, "Thanksgiving Day");
+        assert!(popup.expanded);
     }
 
     // ── Module behaviour ──────────────────────────────────────────────────────

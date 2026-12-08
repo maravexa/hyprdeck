@@ -94,7 +94,38 @@ pub fn load_window_icon(class: &str, size: u16) -> Option<image::RgbaImage> {
     desktop_icons()
         .iter()
         .filter(|entry| entry.matches(&wanted))
+        .filter(|entry| !entry.icon.is_empty())
         .find_map(|entry| load_icon_name_or_path(&entry.icon, size))
+}
+
+/// Resolve an application label only from an exact desktop-entry alias.
+pub fn window_app_name(class: &str) -> Option<&'static str> {
+    desktop_app_name(desktop_icons(), class)
+}
+
+fn desktop_app_name<'a>(entries: &'a [DesktopIcon], class: &str) -> Option<&'a str> {
+    let wanted = normalize(class);
+    if wanted.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .filter(|entry| !entry.name.is_empty())
+        .filter_map(|entry| {
+            // A Wayland app ID or StartupWMClass is stronger than an icon alias.
+            [
+                &entry.desktop_id,
+                &entry.startup_wm_class,
+                &entry.executable,
+                &entry.name,
+                &entry.icon,
+            ]
+            .iter()
+            .position(|alias| normalize(alias) == wanted)
+            .map(|rank| (rank, entry.name.as_str()))
+        })
+        .min_by_key(|&(rank, _)| rank)
+        .map(|(_, name)| name)
 }
 
 fn load_icon_name_or_path(value: &str, size: u16) -> Option<image::RgbaImage> {
@@ -233,7 +264,7 @@ fn parse_desktop_icon(source: &str, desktop_id: &str) -> Option<DesktopIcon> {
         }
     }
 
-    (!icon.is_empty()).then(|| DesktopIcon {
+    (!icon.is_empty() || !name.is_empty()).then(|| DesktopIcon {
         desktop_id: desktop_id.to_owned(),
         name,
         startup_wm_class,
@@ -284,6 +315,31 @@ mod tests {
         assert!(entry.matches(&normalize("examplebrowser")));
         assert!(entry.matches(&normalize("example")));
         assert_eq!(entry.icon, "example-icon");
+    }
+
+    #[test]
+    fn names_use_exact_app_id_and_startup_class_not_loose_icon_suffixes() {
+        let entries = [
+            parse_desktop_icon(
+                "[Desktop Entry]\nName=Wrong Browser\nIcon=otherexample\n",
+                "org.other.Example",
+            )
+            .unwrap(),
+            parse_desktop_icon(
+                "[Desktop Entry]\nName=Example Browser\nStartupWMClass=Example\n",
+                "org.example.Web",
+            )
+            .unwrap(),
+        ];
+        assert_eq!(
+            desktop_app_name(&entries, "example"),
+            Some("Example Browser")
+        );
+        assert_eq!(
+            desktop_app_name(&entries, "org.example.Web"),
+            Some("Example Browser")
+        );
+        assert_eq!(desktop_app_name(&entries, "Web"), None);
     }
 
     #[test]

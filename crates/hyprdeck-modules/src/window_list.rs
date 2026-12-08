@@ -1,6 +1,6 @@
 //! Window list / taskbar module.
 //!
-//! Renders the open windows on the active workspace as clickable buttons.
+//! Renders the active workspace’s windows by app, with an optional window title.
 //! Left-click focuses the window; middle-click closes it.
 //! Icons are loaded lazily when a new window class is first seen.
 
@@ -19,17 +19,17 @@ use crate::{icon_utils, render_utils};
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowListStyle {
-    /// Text buttons with window title (classic taskbar).
+    /// Labeled buttons (classic taskbar).
     #[default]
     Buttons,
     /// Icon-only compact view.
     Icons,
-    /// Icon plus truncated title.
+    /// Icon with application and optional window labels.
     IconLabel,
 }
 
 /// Configuration for the window list / taskbar module.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct WindowListConfig {
     /// Display style.
     #[serde(default)]
@@ -43,6 +43,21 @@ pub struct WindowListConfig {
     /// Minimum button width in logical pixels.
     #[serde(default = "default_min_width")]
     pub min_button_width: f32,
+    /// Show the current window/tab title as a secondary label.
+    #[serde(default = "default_true")]
+    pub show_window_title: bool,
+}
+
+impl Default for WindowListConfig {
+    fn default() -> Self {
+        Self {
+            style: WindowListStyle::default(),
+            current_workspace_only: default_true(),
+            max_button_width: default_max_width(),
+            min_button_width: default_min_width(),
+            show_window_title: default_true(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -59,7 +74,116 @@ fn default_min_width() -> f32 {
 
 struct WindowButton {
     info: WindowInfo,
+    application: String,
+    secondary: Option<String>,
     icon: Option<image::RgbaImage>,
+}
+
+fn application_label(class: &str) -> String {
+    if let Some(label) = icon_utils::window_app_name(class) {
+        return label.to_owned();
+    }
+    let class = class
+        .trim()
+        .rsplit('.')
+        .find(|part| !part.is_empty())
+        .unwrap_or("");
+    let parts: Vec<_> = class
+        .split(['-', '_', ' '])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect();
+    if parts.is_empty() {
+        "Application".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn secondary_label(title: &str, application: &str, class: &str) -> Option<String> {
+    let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let same_app = |label: &str| {
+        let label = label.trim().to_lowercase();
+        label == application.to_lowercase() || label == class.trim().to_lowercase()
+    };
+    if title.is_empty() || same_app(&title) {
+        return None;
+    }
+    for separator in [" — ", " – ", " - ", " | "] {
+        if let Some((content, suffix)) = title.rsplit_once(separator)
+            && same_app(suffix)
+            && !content.trim().is_empty()
+            && !same_app(content)
+        {
+            return Some(content.trim().to_owned());
+        }
+    }
+    Some(title)
+}
+
+struct ButtonContent {
+    icon: Rect,
+    labels: Option<Rect>,
+}
+
+fn button_content(button: Rect, icon_only: bool) -> ButtonContent {
+    const INSET: f32 = 3.0;
+    const MIN_LABEL_WIDTH: f32 = 28.0;
+    let icon_slot = button.height.min(button.width).max(0.0);
+    let label_width = (button.width - icon_slot - INSET).max(0.0);
+    let with_labels = !icon_only && label_width >= MIN_LABEL_WIDTH;
+    let slot_width = if with_labels { icon_slot } else { button.width };
+    let side = (slot_width.min(button.height) - 2.0 * INSET).clamp(0.0, 24.0);
+    ButtonContent {
+        icon: Rect::new(
+            button.x + (slot_width - side) / 2.0,
+            button.y + (button.height - side) / 2.0,
+            side,
+            side,
+        ),
+        labels: with_labels
+            .then(|| Rect::new(button.x + icon_slot, button.y, label_width, button.height)),
+    }
+}
+
+fn fit_icon(icon: &image::RgbaImage, slot: Rect) -> Rect {
+    let w = icon.width().max(1) as f32;
+    let h = icon.height().max(1) as f32;
+    let scale = (slot.width / w).min(slot.height / h);
+    Rect::new(
+        slot.x + (slot.width - w * scale) / 2.0,
+        slot.y + (slot.height - h * scale) / 2.0,
+        w * scale,
+        h * scale,
+    )
+}
+
+fn draw_label(canvas: &mut Pixmap, value: &str, rect: Rect, font: &str, size: f32, color: [u8; 4]) {
+    if rect.width < 4.0 || rect.height < (size * 1.2).ceil() {
+        return;
+    }
+    let fits = |s: &str| render_utils::measure_text_line(s, font, size) <= rect.width - 2.0;
+    if fits(value) {
+        render_utils::draw_text(canvas, value, rect, font, size, color);
+    } else if fits("…") {
+        let indexes: Vec<_> = value.char_indices().map(|(i, _)| i).collect();
+        let end = indexes.partition_point(|&i| fits(&format!("{}…", value[..i].trim_end())));
+        let idx = indexes[end.saturating_sub(1)];
+        render_utils::draw_text(
+            canvas,
+            &format!("{}…", value[..idx].trim_end()),
+            rect,
+            font,
+            size,
+            color,
+        );
+    }
 }
 
 /// Runtime state for the window list module.
@@ -86,8 +210,9 @@ impl WindowListModule {
     fn button_width(&self, available_width: f32) -> f32 {
         let n = self.buttons.len().max(1) as f32;
         let total_gaps = (n - 1.0).max(0.0) * Self::gap();
-        let per = (available_width - total_gaps) / n;
-        per.clamp(self.config.min_button_width, self.config.max_button_width)
+        let per = ((available_width - total_gaps) / n).max(0.0);
+        // Minimum width is a preferred size, not permission to overdraw a sibling.
+        per.min(self.config.max_button_width.max(1.0))
     }
 
     fn button_at_x(&self, x: f32, bounds: Rect, btn_w: f32) -> Option<usize> {
@@ -110,7 +235,12 @@ impl PanelModule for WindowListModule {
     fn desired_size(&self, theme: &ThemeContext) -> Size {
         let n = self.buttons.len().max(1) as f32;
         let gap = Self::gap();
-        let w = n * self.config.max_button_width + (n - 1.0).max(0.0) * gap;
+        let preferred_width = if matches!(self.config.style, WindowListStyle::Icons) {
+            self.config.min_button_width.max(theme.icon_slot_size)
+        } else {
+            self.config.max_button_width
+        };
+        let w = n * preferred_width + (n - 1.0).max(0.0) * gap;
         let h = theme.fonts.size + theme.padding.top + theme.padding.bottom;
         // Grow to fill available space — return the preferred width.
         // (height is a hint; horizontal panels stretch modules to bar height)
@@ -159,16 +289,25 @@ impl PanelModule for WindowListModule {
         let icon_size: u16 = 24;
         let mut new_buttons: Vec<WindowButton> = Vec::with_capacity(new_windows.len());
         for win in new_windows {
-            // Re-use existing icon if the class matches.
-            let icon = self
-                .buttons
-                .iter()
-                .find(|b| b.info.class == win.class)
-                .and_then(|b| b.icon.as_ref())
-                .cloned()
-                .or_else(|| icon_utils::load_window_icon(&win.class, icon_size));
-
-            new_buttons.push(WindowButton { info: win, icon });
+            // Re-use app metadata and the icon for title and focus changes.
+            let previous = self.buttons.iter().find(|b| b.info.class == win.class);
+            let icon = previous.map_or_else(
+                || icon_utils::load_window_icon(&win.class, icon_size),
+                |b| b.icon.clone(),
+            );
+            let application =
+                previous.map_or_else(|| application_label(&win.class), |b| b.application.clone());
+            let secondary = self
+                .config
+                .show_window_title
+                .then(|| secondary_label(&win.title, &application, &win.class))
+                .flatten();
+            new_buttons.push(WindowButton {
+                info: win,
+                application,
+                secondary,
+                icon,
+            });
         }
         self.buttons = new_buttons;
         true
@@ -202,75 +341,77 @@ impl PanelModule for WindowListModule {
             };
             render_utils::fill_rounded_rect(canvas, btn_rect, bg, theme.border_radius);
 
-            // Icon + title, depending on style.
-            let icon_size = bounds.height - theme.padding.top - theme.padding.bottom;
-            let mut content_x = bx + theme.padding.left;
-
-            let icon_rect = Rect::new(
-                content_x,
-                bounds.y + theme.padding.top,
-                icon_size,
-                icon_size,
+            let content = button_content(
+                btn_rect,
+                matches!(self.config.style, WindowListStyle::Icons),
             );
+            if content.icon.width < 1.0 {
+                continue;
+            }
             if let Some(icon) = &btn.icon {
-                render_utils::draw_image(canvas, icon, icon_rect, 1.0);
+                render_utils::draw_image(canvas, icon, fit_icon(icon, content.icon), 1.0);
             } else {
-                let fallback = btn
-                    .info
-                    .class
-                    .chars()
-                    .next()
-                    .map(|character| character.to_uppercase().to_string())
-                    .unwrap_or_else(|| "?".into());
+                let initial = btn.application.chars().next().unwrap_or('?').to_string();
                 render_utils::fill_rounded_rect_alpha(
                     canvas,
-                    icon_rect,
+                    content.icon,
                     theme.colors.foreground,
                     theme.border_radius.max(2.0),
                     0.14,
                 );
                 render_utils::draw_text_centered(
                     canvas,
-                    &fallback,
-                    icon_rect,
-                    theme
-                        .fonts
-                        .bold_family
-                        .as_deref()
-                        .unwrap_or(&theme.fonts.family),
-                    icon_size * 0.62,
+                    &initial,
+                    content.icon,
+                    &theme.fonts.family,
+                    content.icon.height * 0.62,
                     theme.colors.foreground,
                 );
             }
-            if !matches!(self.config.style, WindowListStyle::Icons) {
-                content_x += icon_size + 4.0;
-            }
-
-            if !matches!(self.config.style, WindowListStyle::Icons) {
-                let text_rect = Rect::new(
-                    content_x,
-                    bounds.y,
-                    bx + btn_w - content_x - theme.padding.right,
-                    bounds.height,
-                );
-                let text_color = if is_focused {
+            if let Some(labels) = content.labels {
+                let fg = if is_focused {
                     wl_style.active_foreground
                 } else {
                     wl_style.inactive_foreground
                 };
-                let font = theme
+                let strong_font = theme
                     .fonts
                     .bold_family
                     .as_deref()
                     .unwrap_or(&theme.fonts.family);
-                render_utils::draw_text_ellipsis(
-                    canvas,
-                    &btn.info.title,
-                    text_rect,
-                    font,
-                    render_utils::effective_font_size(bounds.height, theme.fonts.size),
-                    text_color,
-                );
+                if let Some(secondary) = btn
+                    .secondary
+                    .as_deref()
+                    .filter(|_| labels.height >= 26.0 && labels.width >= 60.0)
+                {
+                    let primary_size = (labels.height * 0.39).clamp(10.0, 16.0);
+                    let secondary_size = (primary_size * 0.76).max(8.0);
+                    let upper = (primary_size * 1.2).ceil();
+                    let lower = (secondary_size * 1.2).ceil();
+                    let top = labels.y + (labels.height - upper - lower) / 2.0;
+                    let primary = Rect::new(labels.x, top, labels.width, upper);
+                    let detail = Rect::new(labels.x, top + upper, labels.width, lower);
+                    let secondary_color = [fg[0], fg[1], fg[2], (f32::from(fg[3]) * 0.73) as u8];
+                    draw_label(
+                        canvas,
+                        &btn.application,
+                        primary,
+                        strong_font,
+                        primary_size,
+                        fg,
+                    );
+                    draw_label(
+                        canvas,
+                        secondary,
+                        detail,
+                        &theme.fonts.family,
+                        secondary_size,
+                        secondary_color,
+                    );
+                } else {
+                    let size = (labels.height * 0.57).clamp(8.0, 18.0);
+                    draw_label(canvas, &btn.application, labels, strong_font, size, fg);
+                }
             }
         }
     }
@@ -327,6 +468,12 @@ impl PanelModule for WindowListModule {
                     key: "current_workspace_only".to_owned(),
                     label: "Current workspace only".to_owned(),
                     description: "Only show windows from the active workspace.".to_owned(),
+                    field_type: ConfigFieldType::Boolean { default: true },
+                },
+                ConfigField {
+                    key: "show_window_title".to_owned(),
+                    label: "Show window titles".to_owned(),
+                    description: "Show the current window or tab title below the application name when space permits.".to_owned(),
                     field_type: ConfigFieldType::Boolean { default: true },
                 },
                 ConfigField {
@@ -414,21 +561,119 @@ mod tests {
     }
 
     #[test]
-    fn button_width_clamped_to_min() {
-        let _m = WindowListModule::new(WindowListConfig {
-            max_button_width: 200.0,
-            min_button_width: 60.0,
-            ..WindowListConfig::default()
-        });
-        // With 10 buttons in 400px → 40 per button, clamped to 60.
-        // We manipulate via a mock: create a module with many buttons.
-        // Instead, test the formula directly.
-        let n = 10.0_f32;
-        let gap = WindowListModule::gap();
-        let total_gaps = (n - 1.0) * gap;
-        let per = (400.0 - total_gaps) / n;
-        let clamped = per.clamp(60.0, 200.0);
-        assert_eq!(clamped, 60.0);
+    fn buttons_fit_the_assigned_width() {
+        let mut m = WindowListModule::new(WindowListConfig::default());
+        m.buttons = (0..10)
+            .map(|_| WindowButton {
+                info: win(1, "0x1", "", "", false),
+                application: "App".into(),
+                secondary: None,
+                icon: None,
+            })
+            .collect();
+        let width = m.button_width(400.0);
+        let total = width * 10.0 + WindowListModule::gap() * 9.0;
+        assert!((total - 400.0).abs() < 0.001);
+        assert_eq!(
+            m.button_at_x(401.0, Rect::new(0.0, 0.0, 400.0, 32.0), width),
+            None
+        );
+    }
+
+    #[test]
+    fn centers_and_letterboxes_icons_in_wide_and_narrow_slots() {
+        let button = Rect::new(100.0, 7.0, 200.0, 34.0);
+        let labeled = button_content(button, false);
+        assert!(labeled.labels.is_some());
+        assert_eq!(labeled.icon.center().x, 117.0);
+        assert_eq!(labeled.icon.center().y, button.center().y);
+        let icon = image::RgbaImage::new(12, 24);
+        let fitted = fit_icon(&icon, labeled.icon);
+        assert!(fitted.center().distance_to(&labeled.icon.center()) < 0.001);
+        assert_eq!(fitted.height, fitted.width * 2.0);
+        let narrow = Rect::new(100.0, 7.0, 24.0, 34.0);
+        let compact = button_content(narrow, false);
+        assert!(compact.icon.center().distance_to(&narrow.center()) < 0.001);
+        assert!(compact.labels.is_none());
+        assert!(
+            button_content(button, true)
+                .icon
+                .center()
+                .distance_to(&button.center())
+                < 0.001
+        );
+    }
+
+    #[test]
+    fn secondary_title_elides_duplicate_apps_and_normalizes_line_breaks() {
+        assert_eq!(secondary_label("  Firefox  ", "Firefox", "firefox"), None);
+        assert_eq!(
+            secondary_label("Docs  \n tab — Firefox", "Firefox", "firefox").as_deref(),
+            Some("Docs tab")
+        );
+        assert_eq!(secondary_label(" ", "Firefox", "firefox"), None);
+        assert_eq!(
+            secondary_label("Quarterly notes", "Firefox", "firefox").as_deref(),
+            Some("Quarterly notes")
+        );
+    }
+
+    #[test]
+    fn live_renderer_keeps_two_label_rows_inside_the_item() {
+        use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+        let mut styles = ResolvedModuleStyles::default();
+        styles.window_list.active_background = [74, 144, 217, 255];
+        styles.window_list.active_foreground = [255, 255, 255, 255];
+        styles.window_list.inactive_background = [46, 52, 54, 255];
+        styles.window_list.inactive_foreground = [238, 238, 236, 255];
+        let theme = ThemeContext {
+            colors: ColorPalette {
+                background: [46, 52, 54, 255],
+                foreground: [238, 238, 236, 255],
+                accent: [114, 159, 207, 255],
+                urgent: [204, 0, 0, 255],
+                separator: [85, 87, 83, 255],
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                size: 11.0,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.0,
+            opacity: 1.0,
+            icon_slot_size: 34.0,
+            icon_padding: 0.0,
+            verbose_text_padding: 3.0,
+            module_styles: styles,
+        };
+        let mut taskbar = WindowListModule::new(WindowListConfig::default());
+        taskbar.buttons = vec![
+            WindowButton {
+                info: win(1, "0x1", "", "firefox", true),
+                application: "Firefox".into(),
+                secondary: Some("Project notes and a long tab title".into()),
+                icon: icon_utils::load_window_icon("firefox", 24),
+            },
+            WindowButton {
+                info: win(1, "0x2", "", "org.kde.konsole", false),
+                application: "Konsole".into(),
+                secondary: None,
+                icon: icon_utils::load_window_icon("org.kde.konsole", 24),
+            },
+        ];
+        let mut pixmap = Pixmap::new(416, 34).unwrap();
+        taskbar.render(&mut pixmap, &theme, Rect::new(0.0, 0.0, 402.0, 34.0));
+        assert!((402..416).all(|x| (0..34).all(|y| pixmap.pixel(x, y).unwrap().alpha() == 0)));
+        let bright = |from, to| {
+            (from..to).any(|y| (34..190).any(|x| pixmap.pixel(x, y).unwrap().red() > 155))
+        };
+        assert!(bright(5, 16), "primary text was not drawn");
+        assert!(bright(18, 29), "secondary text was not drawn");
+        if let Some(path) = std::env::var_os("HYPRDECK_TASKBAR_QA_IMAGE") {
+            pixmap.save_png(path).unwrap();
+        }
     }
 
     #[test]

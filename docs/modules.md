@@ -51,3 +51,10 @@ cargo test -p hyprdeck-core
 ```
 
 For a new module, test configuration deserialization/defaults, its event behavior, and rendering or sizing where practical. Keep the registry coverage test passing with `cargo test -p hyprdeck-modules`.
+
+## Window list labels
+
+In labeled styles, a task button shows the application name first. The current
+window or tab title appears underneath when room allows, and duplicate titles
+are hidden. Set `[modules.window_list]` with `show_window_title = false` to
+keep it app-only. The `icons` style shows centered icons without labels.

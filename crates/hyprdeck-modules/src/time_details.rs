@@ -124,7 +124,7 @@ struct TimeDetails {
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
     focused_card: Option<usize>,
-    reveal_calendar: Cell<bool>,
+    reveal_calendar_from: Cell<Option<f32>>,
 }
 
 impl TimeDetails {
@@ -135,7 +135,7 @@ impl TimeDetails {
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
             focused_card: calendar_trigger.then_some(CALENDAR),
-            reveal_calendar: Cell::new(calendar_trigger),
+            reveal_calendar_from: Cell::new(calendar_trigger.then_some(0.)),
         }
     }
 
@@ -165,8 +165,9 @@ impl TimeDetails {
         let limit = (y - GAP + MARGIN - viewport).max(0.);
         self.scroll_limit.set(limit);
         let mut offset = self.scroll.get().min(limit);
-        if self.reveal_calendar.replace(false)
+        if let Some(prior_height) = self.reveal_calendar_from.take()
             && let Some(section) = sections.get(CALENDAR)
+            && section.body.height > prior_height
             && section.card.height <= viewport
         {
             // Reveal the details on shorter screens without jumping when
@@ -295,7 +296,8 @@ impl PopupContent for TimeDetails {
                     let result = self.children[i]
                         .handle_event(event, Rect::new(0., 0., body.width, body.height));
                     if !matches!(result, PopupEventResult::Ignored) {
-                        self.reveal_calendar.set(i == CALENDAR);
+                        self.reveal_calendar_from
+                            .set((i == CALENDAR).then_some(body.height));
                         return result;
                     }
                 }
@@ -339,7 +341,8 @@ impl PopupContent for TimeDetails {
                     && !matches!(result, PopupEventResult::Ignored)
                 {
                     self.focused_card = Some(i);
-                    self.reveal_calendar.set(i == CALENDAR);
+                    self.reveal_calendar_from
+                        .set((i == CALENDAR).then_some(body.height));
                 }
                 result
             }

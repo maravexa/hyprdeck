@@ -171,3 +171,18 @@ Rochester count intervals inside the desktop observation window, rejecting clock
 missing samples. A positive result means **the game reports camera motion during that window**; it
 does not attest who moved it or whether the mouse continued working outside that interval. A zero
 without a documented motion attempt is inconclusive. Saves, raw desktop state, and arbitrary app logs are not part of the output.
+
+For pointer regressions, start with **the same live F5 action**, not a separately
+launched binary or a saved editor setting. A floating preview can still be
+embedded: verify the game child command line for `--wid` as a Boolean only and
+verify that Hyprland attributes the actual play window to that child PID. A
+floating preview owned by the editor is **not** a standalone pass. Godot can
+strip engine arguments before exposing them to scripts, so absence of the
+in-app embed hint is not proof. Record the actual compositor backend, load
+Rochester through Continue, test sustained camera motion, then repeat after
+focus returns. Keep the embedded failure and standalone result distinct.
+
+Add `--require-native-wayland` to the adapter for a native regression gate.
+This checks the backend on both ends and retains the exact process/window
+identity join. It does not replace recording the actual F5 child flags or
+the operator's known motion attempts.

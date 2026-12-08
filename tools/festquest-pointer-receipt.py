@@ -34,7 +34,7 @@ def parse_rows(data, prefix=b""):
             if line and line.startswith(prefix)]
 
 
-def evaluate(observer_data, game_data):
+def evaluate(observer_data, game_data, require_native_wayland=False):
     observations = parse_rows(observer_data)
     require(2 <= len(observations) <= 241, "missing bounded observer data")
     target = identity(observations[0]["target"])
@@ -53,7 +53,16 @@ def evaluate(observer_data, game_data):
 
     records = parse_rows(game_data, PREFIX)
     require(2 <= len(records) <= 161 and records[0]["kind"] == "boot", "expected one app boot and samples")
-    boot = integer(records[0]["epoch_ms"], 1)
+    launch = records[0]
+    game_driver = launch.get("driver")
+    compositor_backends = {r["context"].get("xwayland") for r in observations}
+    compositor_native = compositor_backends == {False}
+    if require_native_wayland:
+        require(game_driver == "Wayland" and compositor_native,
+                "native Wayland required in both game and Hyprland")
+        require(launch.get("embed_argv_hint") is False and launch.get("embed_wayland_socket_hint") is False,
+                "embedded game or missing launch evidence")
+    boot = integer(launch["epoch_ms"], 1)
     previous = boot
     windows = []
     for index, row in enumerate(records):
@@ -81,6 +90,7 @@ def evaluate(observer_data, game_data):
     require(windows, "no complete Rochester game sample within observer time window")
     return {"outcome": "game_reports_camera_moved" if any(w["camera_motion"] for w in windows)
             else "no_camera_motion_reported", "windows": windows,
+            "game_driver": game_driver, "compositor_native_wayland": compositor_native,
             "input_delivery_independently_proven": False}
 
 
@@ -97,9 +107,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observer_jsonl")
     parser.add_argument("filtered_app_receipts")
+    parser.add_argument("--require-native-wayland", action="store_true")
     args = parser.parse_args()
     try:
-        output = evaluate(read_private(args.observer_jsonl), read_private(args.filtered_app_receipts))
+        output = evaluate(read_private(args.observer_jsonl), read_private(args.filtered_app_receipts),
+                          require_native_wayland=args.require_native_wayland)
     except (OSError, ValueError, TypeError, KeyError) as error:
         # Only print our predefined validation messages; don't echo input.
         parser.exit(2, f"Unverified: {str(error) if type(error) is ValueError else 'unreadable or invalid receipt'}\n")

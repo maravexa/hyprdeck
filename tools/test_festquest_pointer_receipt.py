@@ -24,15 +24,37 @@ class PointerReceipt(unittest.TestCase):
                         "on_foot_motion": 18, "vehicle_motion": 0, "camera_motion": 17}},
         ]
 
-    def run_eval(self):
+    def run_eval(self, **kwargs):
         obs = b"\n".join(json.dumps(row).encode() for row in self.obs)
         game = b"\n".join(adapter.PREFIX + json.dumps(row).encode() for row in self.app)
-        return adapter.evaluate(obs, game)
+        return adapter.evaluate(obs, game, **kwargs)
 
     def test_movement_correlates_but_is_not_attestation(self):
         result = self.run_eval()
         self.assertEqual(result["outcome"], "game_reports_camera_moved")
         self.assertFalse(result["input_delivery_independently_proven"])
+
+    def test_native_gate_rejects_xwayland_embedding_or_missing_evidence(self):
+        with self.assertRaisesRegex(ValueError, "native Wayland required"):
+            self.run_eval(require_native_wayland=True)
+        self.app[0].update(driver="Wayland", embed_argv_hint=False, embed_wayland_socket_hint=False)
+        for row in self.obs:
+            row["context"]["xwayland"] = False
+        result = self.run_eval(require_native_wayland=True)
+        self.assertTrue(result["compositor_native_wayland"])
+        self.assertEqual(result["game_driver"], "Wayland")
+        self.obs[3]["context"]["xwayland"] = True
+        with self.assertRaisesRegex(ValueError, "native Wayland required"):
+            self.run_eval(require_native_wayland=True)
+        self.obs[3]["context"]["xwayland"] = False
+        for hint in ("embed_argv_hint", "embed_wayland_socket_hint"):
+            self.app[0][hint] = True
+            with self.assertRaisesRegex(ValueError, "embedded game"):
+                self.run_eval(require_native_wayland=True)
+            self.app[0][hint] = False
+        del self.app[0]["embed_argv_hint"]
+        with self.assertRaisesRegex(ValueError, "missing launch evidence"):
+            self.run_eval(require_native_wayland=True)
 
     def test_focused_but_no_application_motion(self):
         self.app[1]["counts"]["camera_motion"] = 0

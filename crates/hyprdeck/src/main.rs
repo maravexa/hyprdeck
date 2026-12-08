@@ -128,6 +128,7 @@ struct AppState {
     /// because the Wayland queue must be manipulated on this event-loop task.
     notification_center: NotificationCenter,
     notification_history: hyprdeck_core::notification_history::NotificationHistory,
+    notification_dbus: Option<zbus::Connection>,
     notification_surfaces: HashMap<u32, NotificationSurface>,
     notification_output: Option<String>,
     /// Popups scheduled to close after the pointer leaves their surface.
@@ -342,7 +343,13 @@ impl AppState {
                 debug!(?change, "notification queue updated");
                 true
             }
-            NotificationCommand::Close(id) => self.notification_center.close(id).is_some(),
+            NotificationCommand::Close(id) => {
+                self.notification_history.revoke_open(id)
+                    | self.notification_center.close(id).is_some()
+            }
+            NotificationCommand::SenderGone(sender) => {
+                self.notification_history.forget_sender(&sender)
+            }
         }
     }
 
@@ -840,7 +847,17 @@ impl AppState {
                     }
                 });
             }
-            Some(PopupEventResult::OpenNotification(_key)) => {}
+            Some(PopupEventResult::OpenNotification(key)) => {
+                if let (Some(connection), Some(target)) = (
+                    self.notification_dbus.clone(),
+                    self.notification_history.open_target(key),
+                ) {
+                    panel.popup.close();
+                    tokio::spawn(async move {
+                        notifications::open_notification(&connection, &hypr_socket, target).await;
+                    });
+                }
+            }
             Some(PopupEventResult::Close) => panel.popup.close(),
             Some(PopupEventResult::Handled | PopupEventResult::Ignored) | None => {}
         }
@@ -1816,7 +1833,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The service is opt-in so HyprDeck never unexpectedly races an existing
     // notification daemon for the well-known D-Bus name.
     let (notification_tx, mut notification_rx) = mpsc::unbounded_channel();
-    let _notification_dbus = if config.notifications.enabled {
+    let notification_dbus = if config.notifications.enabled {
         match notifications::start_notification_service(notification_tx).await {
             Ok(connection) => {
                 info!("Serving org.freedesktop.Notifications");
@@ -1834,7 +1851,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         info!("Desktop notification daemon disabled by configuration");
         None
     };
-    let notification_service_active = _notification_dbus.is_some();
+    let notification_service_active = notification_dbus.is_some();
 
     // ── 3. Resolve theme ──────────────────────────────────
     let theme_def = hyprdeck_themes::load_theme(&config.theme)?;
@@ -1886,6 +1903,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         hypr_socket,
         notification_center: NotificationCenter::with_history(notification_history.clone()),
         notification_history,
+        notification_dbus,
         notification_surfaces: HashMap::new(),
         notification_output: None,
         popup_close: PopupCloseTracker::default(),

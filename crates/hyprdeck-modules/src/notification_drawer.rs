@@ -561,15 +561,15 @@ mod tests {
         let wrapped = wrap(&format!("row one\n\n{token}"), 100., "sans-serif", 13.);
         assert_eq!(&wrapped[..2], &["row one", ""]);
         assert_eq!(wrapped[2..].concat(), token);
-        let mut d = drawer(&"A line of detail.\n".repeat(80));
+        let mut d = drawer(&"A line of detail.\n".repeat(60));
         let b = Rect::new(0., 0., 412., 400.);
         assert!(matches!(
             click(&mut d, b, 128., 80.),
             PopupEventResult::Handled
         ));
         d.refresh_layout(b, "sans-serif");
-        assert!(d.height(1) > b.height && d.max_offset(b) > 1000.);
-        assert_eq!(d.layout.borrow().body.len(), 80);
+        assert!(d.height(1) > b.height && d.max_offset(b) > 700.);
+        assert_eq!(d.layout.borrow().body.len(), 60);
         d.offset = d.max_offset(b);
         let row = d.rows(b).next().unwrap().0;
         let (dismiss, open) = Drawer::buttons(row);

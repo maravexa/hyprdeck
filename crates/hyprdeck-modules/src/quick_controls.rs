@@ -51,12 +51,26 @@ impl Section {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default)]
 pub struct QuickControlsConfig {
     sound: crate::sound::SoundConfig,
     network: crate::network::NetworkConfig,
     power: crate::power::PowerConfig,
+}
+
+impl Default for QuickControlsConfig {
+    fn default() -> Self {
+        Self {
+            sound: Default::default(),
+            // Match the standalone module’s serde default, not the derived zero interval.
+            network: crate::network::NetworkConfig {
+                poll_secs: 5,
+                ..Default::default()
+            },
+            power: Default::default(),
+        }
+    }
 }
 
 fn state_file() -> Option<PathBuf> {
@@ -584,6 +598,130 @@ impl PopupContent for ControlsDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn theme() -> ThemeContext {
+        use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+        ThemeContext {
+            colors: ColorPalette {
+                background: BG,
+                foreground: TEXT,
+                accent: CYAN,
+                urgent: [204, 0, 0, 255],
+                separator: MUTED,
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                size: 13.,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.,
+            opacity: 1.,
+            icon_slot_size: 24.,
+            icon_padding: 2.,
+            verbose_text_padding: 2.,
+            module_styles: ResolvedModuleStyles::default(),
+        }
+    }
+
+    fn press(x: f32, y: f32) -> InputEvent {
+        InputEvent::MousePress {
+            x,
+            y,
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn drag_is_locked_until_unlock_and_reopens_with_saved_order() {
+        let module = QuickControls::new(QuickControlsConfig::default());
+        let dir = std::env::temp_dir().join(format!("hyprdeck-quick-edit-{}", std::process::id()));
+        let file = dir.join("quick-controls.json");
+        let open = || {
+            ControlsDrawer::new(
+                [
+                    module.sound.popup_content().unwrap(),
+                    module.network.popup_content().unwrap(),
+                    module.power.popup_content().unwrap(),
+                ],
+                Arc::default(),
+                Some(file.clone()),
+            )
+        };
+        let mut drawer = open();
+        let mut pixmap = Pixmap::new(412, 600).unwrap();
+        let bounds = Rect::new(0., 0., 412., 600.);
+        let theme = theme();
+        drawer.render(&mut pixmap, &theme, bounds);
+        assert_eq!(drawer.layout.borrow().len(), 3);
+        assert!(!drawer.editing && drawer.drag.is_none());
+        assert!(matches!(
+            drawer.handle_event(&press(350., 26.), bounds),
+            PopupEventResult::Handled
+        ));
+        drawer.render(&mut pixmap, &theme, bounds);
+        assert!(drawer.editing && drawer.layout.borrow().iter().all(|r| r.body.is_none()));
+        drawer.handle_event(&press(200., 207.), bounds);
+        assert!(drawer.is_dragging());
+        drawer.handle_event(&InputEvent::MouseMove { x: 200., y: 91. }, bounds);
+        assert!(matches!(
+            drawer.handle_event(
+                &InputEvent::MouseRelease {
+                    x: 200.,
+                    y: 91.,
+                    button: MouseButton::Left
+                },
+                bounds,
+            ),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(
+            drawer.order,
+            [Section::Power, Section::Sound, Section::Network]
+        );
+        assert_eq!(open().order, drawer.order);
+        assert!(!open().editing);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn power_section_uses_configured_action_without_running_it() {
+        let config: QuickControlsConfig = toml::from_str(
+            r#"[power.commands]
+lock = "fixture-lock --test"
+"#,
+        )
+        .unwrap();
+        let module = QuickControls::new(config);
+        let mut drawer = ControlsDrawer::new(
+            [
+                module.sound.popup_content().unwrap(),
+                module.network.popup_content().unwrap(),
+                module.power.popup_content().unwrap(),
+            ],
+            Arc::default(),
+            None,
+        );
+        let mut pixmap = Pixmap::new(412, 600).unwrap();
+        let bounds = Rect::new(0., 0., 412., 600.);
+        let theme = theme();
+        drawer.expanded = [false, true, true];
+        drawer.render(&mut pixmap, &theme, bounds);
+        let body = drawer
+            .layout
+            .borrow()
+            .iter()
+            .find(|r| r.section == Section::Power)
+            .unwrap()
+            .body
+            .unwrap();
+        assert!(matches!(
+            drawer.handle_event(&press(body.x + 40., HEADER + body.y + 18.), bounds),
+            PopupEventResult::Action(hyprdeck_core::Action::Exec { command, args })
+                if command == "fixture-lock" && args == ["--test"],
+        ));
+    }
 
     #[test]
     fn order_round_trips_and_duplicates_fall_back() {

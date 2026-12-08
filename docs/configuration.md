@@ -146,7 +146,7 @@ history is available only for notifications HyprDeck receives.
 ### Quick Controls drawer
 
 The Classic GNOME top bar groups Sound, Network, and Power under one
-hamburger icon. Read the default interface and address, adjust or mute the
+hamburger icon at the right edge, immediately after the alert mark. Read the default interface and address, adjust or mute the
 master output, or use the compact power buttons without expanding a card.
 Click a section title to reveal its detailed view. **Unlock** collapses the
 sections so you can drag a heading to change its order. The order is saved
@@ -158,7 +158,8 @@ replacing those top-panel modules with `quick_controls`.
 ### Time Details
 
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
-widgets. Click any one to toggle the same right-edge drawer. Its sections are
+widgets. The Earth Moon icon is cyan above the configured observer’s horizon
+and white below. Click any one to toggle the same right-edge drawer. Its sections are
 Clock, Calendar, Luna, and Sol, in that order. The clock pairs a cyan digital
 readout on the left with an analog dial on the right.
 
@@ -171,8 +172,9 @@ view uses five seasons and a five-day week; a cyan outline marks its holydays.
 The holiday list includes the standard nationwide
 [U.S. federal holidays](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/)
 and the canonical [Discordian holydays](https://www.principiadiscordia.com/book/41.php).
-Both views outline Discordian holydays in cyan and mark federal observances
-with a gold dot.
+Both views mark holidays in cyan: an outline for Discordian holydays and a dot
+for federal holidays. The calendar and sky menus overlay the cards without
+moving the surrounding content.
 For the date grid headings:
 
 ```toml

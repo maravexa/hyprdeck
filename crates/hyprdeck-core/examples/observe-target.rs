@@ -6,11 +6,11 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{Instant, sleep, timeout_at};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "observe-target observe PID EXACT_APP_ID SECONDS(1..60) | correlate";
+const USAGE: &str = "observe-target observe PID EXACT_APP_ID SECONDS(1..60) [SESSION] | correlate";
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Identity {
@@ -63,6 +63,7 @@ struct Sample {
     schema: u8,
     target: Identity,
     elapsed_ms: u64,
+    epoch_ms: u64,
     context: Context,
 }
 #[derive(Serialize, Deserialize)]
@@ -181,7 +182,7 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let [cmd, pid, app, seconds] = args.as_slice() else {
+    let [cmd, pid, app, seconds, session_arg @ ..] = args.as_slice() else {
         return Err(USAGE.into());
     };
     let pid: u32 = pid.parse()?;
@@ -192,14 +193,23 @@ async fn main() -> Result<()> {
         || app.is_empty()
         || app.len() > 128
         || app.chars().any(char::is_control)
+        || session_arg.len() > 1
     {
         return Err(USAGE.into());
     }
     let sock = command_socket_path()?;
     let start_ticks_at_open = start_ticks(pid)?;
-    let mut nonce = [0u8; 16];
-    fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-    let session: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let session = match session_arg {
+        [] => {
+            let mut nonce = [0u8; 16];
+            fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+            nonce.iter().map(|b| format!("{b:02x}")).collect()
+        }
+        [session] if session.len() == 32 && session.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            session.clone()
+        }
+        _ => return Err("SESSION must be exactly 32 hex digits".into()),
+    };
     eprintln!(
         "Observing only {app} (PID {pid}) for {seconds}s. Ctrl-C stops. No input capture or control."
     );
@@ -225,6 +235,10 @@ async fn main() -> Result<()> {
                 start_ticks: start_ticks_at_open,
             },
             elapsed_ms: begin.elapsed().as_millis() as u64,
+            epoch_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .as_millis()
+                .try_into()?,
             context: value,
         };
         println!("{}", serde_json::to_string(&sample)?);
@@ -285,6 +299,7 @@ mod tests {
                 start_ticks: 432,
             },
             elapsed_ms: 10,
+            epoch_ms: 12345,
             context: context(&[raw()], a(), &outputs(), 12, "target").unwrap(),
         };
         let r = || AppReceipt {

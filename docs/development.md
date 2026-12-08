@@ -145,3 +145,29 @@ or `capture_acquired`). An adapter must bind its source to that game process and
 outcome after the session starts. This is correlation, not attestation. No adapter or input
 driver is automatically enabled; a missing receipt is not a pass. Native versus editor-embedded
 operation and real versus synthetic input must be recorded by the test runner separately.
+
+#### FestQuest Rochester mouse checks
+
+Use a receipt-enabled FestQuest debug build and its one-shot local QA arm for the **ordinary F5** launch.
+Generate a fresh 32-character lowercase hex nonce (for example, `openssl rand -hex 16`), and use that same nonce for
+the arm and observer. The arm is explicit: neither the observer nor adapter enables game logging.
+Start the observer after the game window maps, using the game's PID and exact compositor app ID (not the editor's).
+With `umask 077`, redirect the observer JSONL into a new, private file:
+
+```sh
+cargo run -p hyprdeck-core --example observe-target -- observe "$PID" "$APP_ID" 30 "$NONCE" > "$RUN/desktop.jsonl"
+```
+
+Reproduce the mouse issue or drive the intended validation scenario while the observer is active.
+Copy only the `FQ_POINTER_RECEIPT ` lines for **this nonce** into a second owner-only file, in
+their original order, including the app's boot record. Run:
+
+```sh
+python3 tools/festquest-pointer-receipt.py "$RUN/desktop.jsonl" "$RUN/game.jsonl"
+```
+
+The tool rejects a different PID, Linux process start, nonce, or mixed app boot. It compares only complete
+Rochester count intervals inside the desktop observation window, rejecting clock discontinuities and
+missing samples. A positive result means **the game reports camera motion during that window**; it
+does not attest who moved it or whether the mouse continued working outside that interval. A zero
+without a documented motion attempt is inconclusive. Saves, raw desktop state, and arbitrary app logs are not part of the output.

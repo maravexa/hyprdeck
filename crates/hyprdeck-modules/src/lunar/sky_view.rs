@@ -40,10 +40,6 @@ impl Observer {
     }
 }
 
-fn expand_button(b: Rect) -> Rect {
-    Rect::new(b.x + b.width - 100., b.y + 176., 94., 24.)
-}
-
 fn elevation_point(center: Point, radius: f32, altitude: f64) -> Point {
     let (sin, cos) = altitude.to_radians().sin_cos();
     Point::new(
@@ -88,14 +84,35 @@ fn elevation_diagram(pm: &mut Pixmap, c: Point, alt: f64, solar: bool, phase: f6
     );
     let tip = elevation_point(c, GUIDE, alt);
     draw(pm, c, tip, if alt >= 0. { WHITE } else { GRAY });
-    render_utils::fill_circle(pm, tip, 6.0, if alt >= 0. { CYAN } else { GRAY });
+    sky_marker(pm, tip, solar, phase);
+}
+
+fn sky_marker(pm: &mut Pixmap, pt: Point, solar: bool, phase: f64) {
+    // Give the symbol a dark backing so its shape survives the plot line.
+    render_utils::fill_circle(pm, pt, 8.5, MIDNIGHT);
     if solar {
-        render_utils::fill_circle(pm, tip, 3.7, WHITE);
+        render_utils::fill_circle(pm, pt, 3.4, WHITE);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::TAU / 8.;
+            let (sin, cos) = a.sin_cos();
+            let from = Point::new(pt.x + 4.9 * cos, pt.y + 4.9 * sin);
+            let to = Point::new(pt.x + 7.6 * cos, pt.y + 7.6 * sin);
+            render_utils::draw_line(pm, from, to, CYAN, 1.15);
+        }
     } else {
+        render_utils::fill_circle(pm, pt, 7.25, GRAY);
+        // The reusable disc's terminator moves linearly, so drive it by
+        // illuminated area rather than the raw orbital angle.
+        let lit = (1. - (std::f64::consts::TAU * phase).cos()) / 2.;
+        let glyph_phase = if phase <= 0.5 {
+            lit / 2.
+        } else {
+            1. - lit / 2.
+        };
         render_utils::draw_moon_phase(
             pm,
-            Rect::new(tip.x - 5., tip.y - 5., 10., 10.),
-            phase,
+            Rect::new(pt.x - 6.4, pt.y - 6.4, 12.8, 12.8),
+            glyph_phase,
             WHITE,
             MIDNIGHT,
         );
@@ -115,6 +132,12 @@ impl LunarPopup {
             .observer
             .as_ref()
             .and_then(|o| o.track(self.sky_body, utc));
+        if self.sky_body == SkyBody::Moon {
+            self.phase_fraction = local_sky::lunar_phase(utc);
+            self.illumination_fraction =
+                (1. - (std::f64::consts::TAU * self.phase_fraction).cos()) / 2.;
+            self.phase_name = phase_name_for_angle(self.phase_fraction).label().into();
+        }
         true
     }
 
@@ -123,7 +146,7 @@ impl LunarPopup {
         event: &InputEvent,
         bounds: Rect,
     ) -> PopupEventResult {
-        if let InputEvent::MousePress {
+        if let InputEvent::MouseRelease {
             x,
             y,
             button: MouseButton::Left,
@@ -131,7 +154,7 @@ impl LunarPopup {
             && self.track.is_some()
             && bounds.width >= 260.
             && bounds.height >= 200.
-            && expand_button(bounds).contains(Point::new(x, y))
+            && bounds.contains(Point::new(x, y))
         {
             self.expanded = !self.expanded;
             PopupEventResult::Handled
@@ -166,8 +189,10 @@ impl LunarPopup {
             }
         };
         let solar = self.sky_body == SkyBody::Sun;
-        text(pm, &o.label, 6., 0., b.width - 125., 14., WHITE);
+        let body_name = if solar { "Sol" } else { "Luna" };
+        let heading = format!("{body_name} · {}", o.label);
         let Some(track) = &self.track else {
+            text(pm, &heading, 6., 3., b.width - 12., 14., WHITE);
             text(
                 pm,
                 "Set a valid latitude and longitude.",
@@ -181,19 +206,32 @@ impl LunarPopup {
         };
         let pos = track.now;
         let status = if pos.alt >= 0. {
-            "Above horizon"
+            "above horizon"
         } else {
-            "Below horizon"
+            "below horizon"
         };
-        let right = |pm: &mut Pixmap, s: &str, y: f32, size: f32, color: Color| {
-            let w = render_utils::estimate_text_width(s, size) + 4.;
-            text(pm, s, b.width - w - 6., y, w, size, color);
-        };
-        right(pm, status, 0., 13., CYAN);
-        right(pm, &format!("{:+.1}° altitude", pos.alt), 17., 13., WHITE);
-
+        let status = format!("{:+.1}° · {status}", pos.alt);
+        let status_width = render_utils::estimate_text_width(&status, 12.) + 7.;
+        text(
+            pm,
+            &heading,
+            6.,
+            3.,
+            b.width - status_width - 18.,
+            14.,
+            WHITE,
+        );
+        text(
+            pm,
+            &status,
+            b.width - status_width - 6.,
+            3.,
+            status_width,
+            12.,
+            CYAN,
+        );
         let date = local_sky::local_clock(track.minute * 60, "%a, %b %-d · UTC%:z");
-        text(pm, &date, 6., 17., b.width - 128., 11., GRAY);
+        text(pm, &date, 6., 22., b.width - 12., 11., GRAY);
         if b.height < 200. || b.width < 260. {
             return;
         }
@@ -225,7 +263,6 @@ impl LunarPopup {
                 self.illumination_fraction * 100.
             )
         };
-        text(pm, &peak, 123., 39., b.width - 135., 11., GRAY);
         line(pm, plot(0., 0.), plot(1., 0.), GRID, 1.);
         for (i, pair) in track.points.windows(2).enumerate() {
             let f = i as f32 / (local_sky::STEPS - 1) as f32;
@@ -242,6 +279,9 @@ impl LunarPopup {
                 1.55,
             );
         }
+        let mark = plot(track.fraction(track.minute * 60), pos.alt);
+        line(pm, pt(mark.x, b.y + 57.), pt(mark.x, b.y + 145.), GRID, 1.);
+        sky_marker(pm, mark, solar, self.phase_fraction);
         // Use the physical rise/set estimate for markers; its small refraction
         // offset from the geometric baseline is not resolvable at this scale.
         let mut label_right = [f32::NEG_INFINITY; 2];
@@ -314,9 +354,6 @@ impl LunarPopup {
                 hidden[row] = true;
             }
         }
-        let mark = plot(track.fraction(track.minute * 60), pos.alt);
-        line(pm, pt(mark.x, b.y + 59.), pt(mark.x, b.y + 144.), GRID, 1.);
-        render_utils::fill_circle(pm, mark, 3.5, WHITE);
         text(pm, "00:00", 123., 145., 32., 10., GRAY);
         text(pm, "24:00", b.width - 43., 145., 38., 10., GRAY);
 
@@ -342,27 +379,17 @@ impl LunarPopup {
         };
         let first = summary(0, CrossingKind::Rise, "Rise");
         let second = summary(1, CrossingKind::Set, "Set");
-        text(pm, &first, 6., 178., (b.width - 112.) / 2., 12., CYAN);
+        text(pm, &first, 6., 165., (b.width - 18.) / 2., 11., CYAN);
         text(
             pm,
             &second,
-            (b.width - 112.) / 2. + 6.,
-            178.,
-            (b.width - 112.) / 2.,
-            12.,
+            (b.width - 18.) / 2. + 12.,
+            165.,
+            (b.width - 18.) / 2.,
+            11.,
             WHITE,
         );
-        let button = expand_button(b);
-        render_utils::fill_rounded_rect(pm, button, render_utils::dim_color(CYAN, 0.11), 5.);
-        render_utils::stroke_rounded_rect(pm, button, render_utils::dim_color(CYAN, 0.45), 5., 1.);
-        render_utils::draw_text_centered(
-            pm,
-            if self.expanded { "Collapse" } else { "Expand" },
-            button,
-            &t.fonts.family,
-            12.,
-            CYAN,
-        );
+        text(pm, &peak, 6., 187., b.width - 12., 12., GRAY);
         if self.expanded {
             line(
                 pm,
@@ -409,6 +436,30 @@ impl LunarPopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_markers_show_solar_rays_and_actual_moon_phase() {
+        let center = Point::new(12.5, 12.5);
+        let render = |sol, phase| {
+            let mut p = Pixmap::new(25, 25).unwrap();
+            sky_marker(&mut p, center, sol, phase);
+            p
+        };
+        let sun = render(true, 0.5);
+        let new = render(false, 0.);
+        let full = render(false, 0.5);
+        let waxing = render(false, 0.25);
+        let waning = render(false, 0.75);
+        let brightness = |p: &Pixmap, x, y| p.pixel(x, y).unwrap().red();
+        let blue = |p: &Pixmap, x, y| p.pixel(x, y).unwrap().blue();
+        assert!(
+            blue(&sun, 12, 5) > blue(&new, 12, 5) + 20,
+            "radial cyan sun ray"
+        );
+        assert!(brightness(&full, 12, 12) > brightness(&new, 12, 12) + 150);
+        assert!(brightness(&waxing, 15, 12) > brightness(&waxing, 9, 12) + 150);
+        assert!(brightness(&waning, 9, 12) > brightness(&waning, 15, 12) + 150);
+    }
 
     #[test]
     fn live_moon_marker_uses_signed_altitude() {

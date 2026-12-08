@@ -120,6 +120,27 @@ fn moon_orbit(d: f64) -> (f64, f64, f64, f64) {
     (longitude, latitude, r, 1737.4 / 6378.137)
 }
 
+/// Phase glyph coordinate: 0=new, 0.5=full, waxing in the first half.
+/// Derive lit fraction at the lunar centre from the Sun, Moon and Earth
+/// vectors, using the same offline ephemeris as the altitude tracks.
+pub(super) fn lunar_phase(utc: i64) -> f64 {
+    let d = utc as f64 / 86400. - 10956.;
+    let (sun, _, sun_r, _) = sun_orbit(d);
+    let (moon, moon_lat, moon_r, _) = moon_orbit(d);
+    let elongation = (moon - sun).rem_euclid(360.);
+    let cosine = c(moon_lat) * c(elongation);
+    let moon_to_sun = (sun_r.powi(2) + moon_r.powi(2) - 2. * sun_r * moon_r * cosine).sqrt();
+    let phase = ((sun_r * cosine - moon_r) / moon_to_sun)
+        .clamp(-1., 1.)
+        .acos()
+        / std::f64::consts::TAU;
+    if elongation <= 180. {
+        phase
+    } else {
+        1. - phase
+    }
+}
+
 pub(super) fn bearing(az: f64) -> &'static str {
     const WIND: [&str; 16] = [
         "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
@@ -344,6 +365,32 @@ mod tests {
             refs.len()
         );
         assert!(maxaz < 0.5 && maxalt < 0.25, "az {maxaz} alt {maxalt}");
+    }
+
+    #[test]
+    fn current_moon_illumination_matches_jpl_de441() {
+        // Rochester JPL DE441 topocentric illuminated fraction, quantity 10.
+        // The painted phase is geocentric (schematic); observer perspective
+        // can naturally change the illuminated percentage slightly.
+        let times = [
+            (1817136780, 0.0083735),
+            (1817756220, 0.4693631),
+            (1818476580, 0.9998166),
+            (1818720000, 0.9326),
+            (1825569060, 0.5823415),
+            (2114668020, 0.9306758),
+        ];
+        for (utc, expected) in times {
+            let phase = lunar_phase(utc);
+            assert!((0.0..1.).contains(&phase));
+            let illumination = (1. - c(phase * 360.)) / 2.;
+            assert!(
+                (expected - illumination).abs() < 0.013,
+                "{utc}: {illumination:.4} expected {expected:.4}"
+            );
+        }
+        assert!(lunar_phase(1817756220) < 0.5, "waxing quarter");
+        assert!(lunar_phase(1818720000) > 0.5, "waning gibbous");
     }
 
     #[test]

@@ -448,7 +448,12 @@ impl PanelModule for LunarModule {
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
         let body = Body::parse(&self.config.body).unwrap_or(Body::Luna);
-        let phase_fraction = phase_angle(body, chrono::Local::now().date_naive());
+        let now = chrono::Local::now();
+        let phase_fraction = if body == Body::Luna {
+            local_sky::lunar_phase(now.timestamp())
+        } else {
+            phase_angle(body, now.date_naive())
+        };
         let illumination_fraction = (1.0 - (std::f64::consts::TAU * phase_fraction).cos()) / 2.0;
         let observer = if body == Body::Luna {
             Some(Observer::from_config(&self.config))
@@ -458,7 +463,7 @@ impl PanelModule for LunarModule {
         let sky_body = local_sky::SkyBody::Moon;
         let track = observer
             .as_ref()
-            .and_then(|o| o.track(sky_body, chrono::Utc::now().timestamp()));
+            .and_then(|o| o.track(sky_body, now.timestamp()));
         Some(Box::new(LunarPopup {
             expanded: false,
             observer,
@@ -804,48 +809,61 @@ mod tests {
             lunar.popup_content()
         };
         let measure = |p: &PopupState| p.content.as_ref().unwrap().desired_size(&theme).height;
-        let click = InputEvent::MousePress {
-            x: 328.,
-            y: 197.,
-            button: MouseButton::Left,
-        };
-        let outside = InputEvent::MousePress {
-            x: 245.,
-            y: 197.,
-            button: MouseButton::Left,
-        };
+        let input = |x, y, button| InputEvent::MouseRelease { x, y, button };
         for scale in [1, 2] {
             popup.set_buffer_scale(scale);
-            for expanded in [false, true, false] {
-                assert_eq!(measure(&popup), if expanded { 252. } else { 205. });
-                let b = Rect::new(13., 10., 376., measure(&popup));
-                let raster_width = 402 * scale as u32;
-                let mut pixmap = Pixmap::new(raster_width, 286 * scale as u32).unwrap();
-                popup.dirty = true;
-                popup.render(&mut pixmap, &theme, b);
-                let painted_below = pixmap
-                    .pixels()
-                    .chunks_exact(raster_width as usize)
-                    .skip(218 * scale as usize)
-                    .filter(|row| row.iter().any(|px| px.alpha() > 0))
-                    .count();
-                assert_eq!(painted_below > 0, expanded);
-                // The same logical click works regardless of buffer scale or offset.
-                if !expanded && measure(&popup) == 205. {
-                    assert!(matches!(
-                        popup.handle_event(&outside, b),
-                        Some(PopupEventResult::Ignored)
-                    ));
+            for width in [276., 376.] {
+                let mut compact = None;
+                for (expanded, next) in [
+                    (false, Some(input(20., 18., MouseButton::Left))),
+                    (true, Some(input(46., 105., MouseButton::Left))),
+                    (false, None),
+                ] {
+                    assert_eq!(measure(&popup), if expanded { 252. } else { 205. });
+                    let b = Rect::new(13., 10., width, measure(&popup));
+                    let raster_width = 402 * scale as u32;
+                    let mut pixmap = Pixmap::new(raster_width, 286 * scale as u32).unwrap();
+                    popup.dirty = true;
+                    popup.render(&mut pixmap, &theme, b);
+                    let painted_below = pixmap
+                        .pixels()
+                        .chunks_exact(raster_width as usize)
+                        .skip(218 * scale as usize)
+                        .any(|row| row.iter().any(|px| px.alpha() > 0));
+                    assert_eq!(painted_below, expanded);
+                    if !expanded {
+                        if let Some(expected) = &compact {
+                            assert_eq!(
+                                pixmap.data(),
+                                expected,
+                                "closing must restore compact app pixels"
+                            );
+                        } else {
+                            compact = Some(pixmap.data().to_vec());
+                        }
+                    }
+                    for ignored in [
+                        input(8., 18., MouseButton::Left),
+                        input(20., 18., MouseButton::Right),
+                        InputEvent::MousePress {
+                            x: 20.,
+                            y: 18.,
+                            button: MouseButton::Left,
+                        },
+                    ] {
+                        assert!(matches!(
+                            popup.handle_event(&ignored, b),
+                            Some(PopupEventResult::Ignored)
+                        ));
+                    }
+                    if let Some(next) = next {
+                        assert!(matches!(
+                            popup.handle_event(&next, b),
+                            Some(PopupEventResult::Handled)
+                        ));
+                    }
                 }
-                assert!(matches!(
-                    popup.handle_event(&click, b),
-                    Some(PopupEventResult::Handled)
-                ));
             }
-            assert!(matches!(
-                popup.handle_event(&click, Rect::new(13., 10., 376., 252.)),
-                Some(PopupEventResult::Handled)
-            ));
         }
     }
 

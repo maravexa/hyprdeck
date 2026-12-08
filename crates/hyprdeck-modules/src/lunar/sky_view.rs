@@ -93,18 +93,10 @@ fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &Observer
     render_utils::draw_text_ellipsis(
         pm,
         &o.current().label,
-        Rect::new(r.x + 7., r.y, r.width - 26., r.height),
+        Rect::new(r.x + 7., r.y, r.width - 14., r.height),
         &t.fonts.family,
         12.,
         WHITE,
-    );
-    triangle(
-        pm,
-        Point::new(r.x + r.width - 11., r.center().y),
-        8.,
-        5.,
-        o.open,
-        CYAN,
     );
 }
 

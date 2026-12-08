@@ -1116,35 +1116,54 @@ impl KeyboardHandler for AppState {
         let Some(surface) = self.keyboard_focus_surface.clone() else {
             return;
         };
+        let printable = event.utf8.as_deref().and_then(|text| {
+            let mut chars = text.chars();
+            let c = chars.next()?;
+            (!c.is_control() && chars.next().is_none()).then_some(c)
+        });
+        let key = printable.map_or(event.keysym.raw(), |c| {
+            let code = u32::from(c);
+            if code <= 0xff {
+                code
+            } else {
+                0x0100_0000 | code
+            }
+        });
         let input = InputEvent::KeyPress {
-            key: event.keysym.raw(),
+            key,
             modifiers: self.modifiers,
         };
 
         if let Some((output_name, panel_idx)) = self.find_popup_owner(&surface) {
-            // Esc closes the focused popup; everything else goes to its content.
+            // Give a focused menu or search field first refusal on Escape.
+            // If it has no nested state, dismiss the drawer globally.
             if event.keysym == Keysym::Escape {
-                if let Some(panel) = self
+                let used = self
                     .app
                     .outputs
                     .get_mut(&output_name)
                     .and_then(|o| o.panels.get_mut(panel_idx))
-                {
-                    panel.popup.close();
+                    .is_some_and(|panel| {
+                        let bounds =
+                            Rect::new(0., 0., panel.popup.width as f32, panel.popup.height as f32);
+                        matches!(
+                            panel.popup.handle_event(&input, bounds),
+                            Some(PopupEventResult::Handled)
+                        )
+                    });
+                if !used {
+                    self.close_all_popups();
                 }
                 return;
             }
             self.dispatch_popup_event(&output_name, panel_idx, input);
         } else if let Some((output_name, panel_idx)) = self.find_panel_for_surface(&surface) {
             if event.keysym == Keysym::Escape
-                && let Some(panel) = self
-                    .app
-                    .outputs
-                    .get_mut(&output_name)
-                    .and_then(|out| out.panels.get_mut(panel_idx))
-                && panel.popup.is_open()
+                && self.app.outputs[&output_name].panels[panel_idx]
+                    .popup
+                    .is_open()
             {
-                panel.popup.close();
+                self.close_all_popups();
                 return;
             }
             let result = {

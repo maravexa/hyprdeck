@@ -89,17 +89,8 @@ impl PanelModule for TimeTrigger {
                 .find(|module| module.id() == id && module.popup_group() == Some(ID))
         };
         let content = |id| find(id)?.popup_content();
-        let calendar_trigger = self.id() == "calendar";
-        let calendar = find("calendar").and_then(|module| {
-            if calendar_trigger {
-                module
-                    .supplementary_popup_content("calendar-expanded")
-                    .or_else(|| module.popup_content())
-            } else {
-                module.popup_content()
-            }
-        });
-        let (Some(clock), Some(calendar), Some(luna)) = (content("clock"), calendar, find("lunar"))
+        let (Some(clock), Some(calendar), Some(luna)) =
+            (content("clock"), content("calendar"), find("lunar"))
         else {
             return self.0.popup_content();
         };
@@ -108,7 +99,7 @@ impl PanelModule for TimeTrigger {
         };
         let mut children = vec![clock, calendar, moon];
         children.extend(luna.supplementary_popup_content("sol"));
-        Some(Box::new(TimeDetails::new(children, calendar_trigger)))
+        Some(Box::new(TimeDetails::new(children)))
     }
 }
 
@@ -128,14 +119,14 @@ struct TimeDetails {
 }
 
 impl TimeDetails {
-    fn new(children: Vec<Box<dyn PopupContent>>, calendar_trigger: bool) -> Self {
+    fn new(children: Vec<Box<dyn PopupContent>>) -> Self {
         Self {
             children,
             scroll: Cell::new(0.),
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
-            focused_card: calendar_trigger.then_some(CALENDAR),
-            reveal_calendar_from: Cell::new(calendar_trigger.then_some(0.)),
+            focused_card: None,
+            reveal_calendar_from: Cell::new(None),
         }
     }
 
@@ -286,6 +277,16 @@ impl PopupContent for TimeDetails {
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
         match *event {
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
+                if let Some(i) = self.focused_card
+                    && let Some(section) = self.sections.borrow().get(i).copied()
+                {
+                    let body = section.body;
+                    let result = self.children[i]
+                        .handle_event(event, Rect::new(0., 0., body.width, body.height));
+                    if !matches!(result, PopupEventResult::Ignored) {
+                        return result;
+                    }
+                }
                 self.scroll_by(dy.signum() * 48.)
             }
             InputEvent::KeyPress { key, .. } => {

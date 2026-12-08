@@ -55,8 +55,8 @@ For a new module, test configuration deserialization/defaults, its event behavio
 ## Window list labels
 
 In labeled styles, a task button shows the application name first. The current
-window or tab title appears underneath when room allows, and duplicate titles
-are hidden. Set `[modules.window_list]` with `show_window_title = false` to
+window or tab title appears as short inline detail when room allows. Duplicate
+titles are hidden. Set `[modules.window_list]` with `show_window_title = false` to
 keep it app-only. The `icons` style shows centered icons without labels.
 
 ## Popup rendering

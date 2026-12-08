@@ -24,3 +24,4 @@ tiny-skia         = { workspace = true }
 cosmic-text       = { workspace = true }
 image             = { workspace = true }
 resvg             = { workspace = true }
+unicode-segmentation = "1.13"

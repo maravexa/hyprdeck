@@ -835,6 +835,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 //! Icons are loaded lazily when a new window class is first seen.
 
 use serde::Deserialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 use hyprdeck_core::{
     Action, ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, MouseButton,
@@ -118,10 +119,9 @@ fn secondary_label(title: &str, application: &str, class: &str) -> Option<String
     for separator in [" — ", " – ", " - ", " | "] {
         if let Some((content, suffix)) = title.rsplit_once(separator)
             && same_app(suffix)
-            && !content.trim().is_empty()
-            && !same_app(content)
         {
-            return Some(content.trim().to_owned());
+            let content = content.trim();
+            return (!content.is_empty() && !same_app(content)).then(|| content.to_owned());
         }
     }
     Some(title)
@@ -164,23 +164,88 @@ fn fit_icon(icon: &image::RgbaImage, slot: Rect) -> Rect {
     )
 }
 
-fn draw_label(canvas: &mut Pixmap, value: &str, rect: Rect, font: &str, size: f32, color: [u8; 4]) {
-    if rect.width < 4.0 || rect.height < (size * 1.2).ceil() {
+fn elide_label(value: &str, max_graphemes: usize, fits: impl Fn(&str) -> bool) -> Option<String> {
+    let boundaries: Vec<_> = value
+        .grapheme_indices(true)
+        .take(max_graphemes + 1)
+        .map(|(index, _)| index)
+        .collect();
+    if boundaries.len() <= max_graphemes && fits(value) {
+        return Some(value.to_owned());
+    }
+    // Search only whole graphemes, retaining a single suffix even when the
+    // compositor title already has a run of dots or an ellipsis.
+    let prefix = |end| value[..end].trim_end_matches([' ', '.', '…']);
+    let ends = boundaries
+        .iter()
+        .copied()
+        .chain((boundaries.len() <= max_graphemes).then_some(value.len()));
+    ends.rev().find_map(|end| {
+        let candidate = format!("{}…", prefix(end));
+        fits(&candidate).then_some(candidate)
+    })
+}
+
+fn inline_window_detail(value: &str, room: f32, font: &str, size: f32) -> Option<String> {
+    const SEPARATOR: &str = "· ";
+    const MAX_TITLE_GRAPHEMES: usize = 15;
+    // A separator followed by one letter and ellipsis wastes precious width.
+    let useful_prefix = value.graphemes(true).take(4).collect::<String>();
+    let needed = if useful_prefix == value {
+        format!("{SEPARATOR}{useful_prefix}")
+    } else {
+        format!("{SEPARATOR}{useful_prefix}…")
+    };
+    if render_utils::measure_text_line(&needed, font, size) > room {
+        return None;
+    }
+    elide_label(value, MAX_TITLE_GRAPHEMES, |candidate| {
+        render_utils::measure_text_line(&format!("{SEPARATOR}{candidate}"), font, size) <= room
+    })
+    .map(|detail| format!("{SEPARATOR}{detail}"))
+}
+
+fn draw_task_labels(
+    canvas: &mut Pixmap,
+    title: &str,
+    secondary: Option<&str>,
+    rect: Rect,
+    theme: &ThemeContext,
+    fg: [u8; 4],
+) {
+    let primary_font = theme
+        .fonts
+        .bold_family
+        .as_deref()
+        .unwrap_or(&theme.fonts.family);
+    let size = (rect.height * 0.61).clamp(8.0, 20.0);
+    let width = rect.width - 2.0;
+    if rect.height < (size * 1.2).ceil() || width <= 0.0 {
         return;
     }
-    let fits = |s: &str| render_utils::measure_text_line(s, font, size) <= rect.width - 2.0;
-    if fits(value) {
-        render_utils::draw_text(canvas, value, rect, font, size, color);
-    } else if fits("…") {
-        let indexes: Vec<_> = value.char_indices().map(|(i, _)| i).collect();
-        let end = indexes.partition_point(|&i| fits(&format!("{}…", value[..i].trim_end())));
-        let idx = indexes[end.saturating_sub(1)];
+    let text_width = |text: &str| render_utils::measure_text_line(text, primary_font, size);
+    let Some(primary) = elide_label(title, 96, |text| text_width(text) <= width) else {
+        return;
+    };
+    render_utils::draw_text(canvas, &primary, rect, primary_font, size, fg);
+    if primary != title {
+        return; // A narrow button gives all available width to its app name.
+    }
+    let detail_x = rect.x + text_width(&primary).ceil() + 7.0;
+    let room = rect.x + rect.width - detail_x - 2.0;
+    let detail_size = (size * 0.78).max(8.0);
+    let detail_font = &theme.fonts.family;
+    if let Some(detail) =
+        secondary.and_then(|value| inline_window_detail(value, room, detail_font, detail_size))
+    {
+        let color = [fg[0], fg[1], fg[2], (f32::from(fg[3]) * 0.76) as u8];
+        let detail_rect = Rect::new(detail_x, rect.y, room + 2.0, rect.height);
         render_utils::draw_text(
             canvas,
-            &format!("{}…", value[..idx].trim_end()),
-            rect,
-            font,
-            size,
+            &detail,
+            detail_rect,
+            detail_font,
+            detail_size,
             color,
         );
     }
@@ -374,44 +439,14 @@ impl PanelModule for WindowListModule {
                 } else {
                     wl_style.inactive_foreground
                 };
-                let strong_font = theme
-                    .fonts
-                    .bold_family
-                    .as_deref()
-                    .unwrap_or(&theme.fonts.family);
-                if let Some(secondary) = btn
-                    .secondary
-                    .as_deref()
-                    .filter(|_| labels.height >= 26.0 && labels.width >= 60.0)
-                {
-                    let primary_size = (labels.height * 0.39).clamp(10.0, 16.0);
-                    let secondary_size = (primary_size * 0.76).max(8.0);
-                    let upper = (primary_size * 1.2).ceil();
-                    let lower = (secondary_size * 1.2).ceil();
-                    let top = labels.y + (labels.height - upper - lower) / 2.0;
-                    let primary = Rect::new(labels.x, top, labels.width, upper);
-                    let detail = Rect::new(labels.x, top + upper, labels.width, lower);
-                    let secondary_color = [fg[0], fg[1], fg[2], (f32::from(fg[3]) * 0.73) as u8];
-                    draw_label(
-                        canvas,
-                        &btn.application,
-                        primary,
-                        strong_font,
-                        primary_size,
-                        fg,
-                    );
-                    draw_label(
-                        canvas,
-                        secondary,
-                        detail,
-                        &theme.fonts.family,
-                        secondary_size,
-                        secondary_color,
-                    );
-                } else {
-                    let size = (labels.height * 0.57).clamp(8.0, 18.0);
-                    draw_label(canvas, &btn.application, labels, strong_font, size, fg);
-                }
+                draw_task_labels(
+                    canvas,
+                    &btn.application,
+                    btn.secondary.as_deref(),
+                    labels,
+                    theme,
+                    fg,
+                );
             }
         }
     }
@@ -473,7 +508,7 @@ impl PanelModule for WindowListModule {
                 ConfigField {
                     key: "show_window_title".to_owned(),
                     label: "Show window titles".to_owned(),
-                    description: "Show the current window or tab title below the application name when space permits.".to_owned(),
+                    description: "Show a short window or tab title next to the application name when space permits.".to_owned(),
                     field_type: ConfigFieldType::Boolean { default: true },
                 },
                 ConfigField {
@@ -714,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn live_renderer_keeps_two_label_rows_inside_the_item() {
+    fn live_renderer_centers_a_single_label_line_inside_the_item() {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         let mut styles = ResolvedModuleStyles::default();
         styles.window_list.active_background = [74, 144, 217, 255];
@@ -761,14 +796,52 @@ mod tests {
         let mut pixmap = Pixmap::new(416, 34).unwrap();
         taskbar.render(&mut pixmap, &theme, Rect::new(0.0, 0.0, 402.0, 34.0));
         assert!((402..416).all(|x| (0..34).all(|y| pixmap.pixel(x, y).unwrap().alpha() == 0)));
-        let bright = |from, to| {
-            (from..to).any(|y| (34..190).any(|x| pixmap.pixel(x, y).unwrap().red() > 155))
+        let text_rows = |xs: std::ops::Range<u32>| {
+            (0..34)
+                .filter(|&y| xs.clone().any(|x| pixmap.pixel(x, y).unwrap().red() > 155))
+                .collect::<Vec<_>>()
         };
-        assert!(bright(5, 16), "primary text was not drawn");
-        assert!(bright(18, 29), "secondary text was not drawn");
+        let primary = text_rows(34..101);
+        let secondary = text_rows(105..195);
+        let middle =
+            |ys: &[u32]| (*ys.first().expect("drawn label") + *ys.last().unwrap()) as f32 / 2.0;
+        assert!(
+            (middle(&primary) - middle(&secondary)).abs() <= 4.0,
+            "labels should share a single row: {primary:?} / {secondary:?}"
+        );
+        assert!(
+            primary
+                .iter()
+                .chain(&secondary)
+                .all(|&y| (3..31).contains(&y)),
+            "text touches the panel edge"
+        );
         if let Some(path) = std::env::var_os("HYPRDECK_TASKBAR_QA_IMAGE") {
             pixmap.save_png(path).unwrap();
         }
+    }
+
+    #[test]
+    fn title_elision_limits_graphemes_and_preserves_the_app_at_narrow_widths() {
+        let family = "sans-serif";
+        let long = "Project notes and a long tab title";
+        assert_eq!(
+            inline_window_detail(long, 500.0, family, 14.0).as_deref(),
+            Some("· Project notes a…")
+        );
+        assert_eq!(inline_window_detail(long, 16.0, family, 14.0), None);
+        let narrow = inline_window_detail(long, 64.0, family, 14.0).unwrap();
+        assert!(narrow.starts_with("· Proj"));
+        assert!(narrow.ends_with('…'));
+        assert!(render_utils::measure_text_line(&narrow, family, 14.0) <= 64.0);
+        assert_eq!(
+            elide_label("e\u{0301}👍🏽abc", 2, |_| true).as_deref(),
+            Some("e\u{0301}👍🏽…")
+        );
+        assert_eq!(
+            elide_label("Word…more", 5, |_| true).as_deref(),
+            Some("Word…")
+        );
     }
 
     #[test]

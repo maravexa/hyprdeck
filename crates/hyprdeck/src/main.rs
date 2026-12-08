@@ -220,7 +220,7 @@ fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
 fn uses_sidebar(module_id: &str) -> bool {
     matches!(
         module_id,
-        hyprdeck_modules::notification_drawer::ID | "quick_controls"
+        hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID
     )
 }
 

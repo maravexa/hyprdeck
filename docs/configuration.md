@@ -158,8 +158,9 @@ replacing those top-panel modules with `quick_controls`.
 
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
 widgets. Click any one to toggle the same right-edge drawer. Its sections are
-Clock, Calendar, and Luna, in that order. The clock pairs a cyan digital
-readout with an analog dial; the calendar grid fits the full card width.
+Clock, Calendar, Luna, and Sol, in that order. The clock pairs a cyan digital
+readout with an analog dial; the calendar uses the full card width with extra
+vertical room between weeks. Luna and Sol show local elevation and rise/set times.
 Scroll to see lower sections on short displays. The GNOME date defaults to
 the local `YYYY-MM-DD`, with the time shown separately in the center;
 an explicit `[modules.calendar]` `date_format` still takes precedence.

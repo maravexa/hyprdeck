@@ -66,20 +66,26 @@ Panels and dropdowns use logical coordinates for layout and hit testing. The sha
 and geometry directly at the popup zoom and the output's integer Wayland buffer scale; moving
 between differently scaled outputs does not change the logical dimensions of a dropdown.
 
-## Lunar sky chart
+## Luna and Sol sky charts
 
-The expanded Earth Moon widget shows the Moon's altitude and compass direction.
-The elevation diagram places the current Moon marker above or below the
-horizontal line according to its local altitude; the shaded half is not Earth's
-night side. The adjacent altitude chart covers six hours back and eighteen
-hours ahead. Both refresh each minute without network or location services.
-Expand the card for the geometric horizon and visibility notes.
-Other celestial bodies retain the phase-only view.
+Luna (Moon) and Sol (Sun) share the Time Details drawer. Each uses a simple
+horizon dial and an elevation chart for the computer's local day, with rise
+and set marked in local time. The compact cards keep current elevation and
+horizon status visible. Expand a card for compass bearing and details about
+the estimates. The Sun card includes daylight information. UV is not inferred
+from elevation: it requires a separate weather data source.
 
-Rochester, NY is the default city. To change it, set both coordinates under
-`[modules.lunar]`: `latitude` (positive north) and `longitude` (positive east);
-`observer_name` is an optional label. Partial or invalid coordinates suppress
-the chart rather than silently showing a different city's sky. The chart uses
+Rochester, NY is the default observer location. To change it for both cards,
+set both coordinates under `[modules.lunar]`: `latitude` (positive north)
+and `longitude` (positive east); `observer_name` is an optional label.
+Partial or invalid coordinates suppress local sky calculations rather than
+silently choosing a different city. Clock times follow the computer's time
+zone, even when the observer coordinates are elsewhere. The calculations run
+locally without a network request and estimate rise and set for an unobstructed
+horizon. Other configured celestial bodies retain the phase-only view.
+
+The Moon model uses
 [Schlyter's lunar orbital elements and perturbations](https://stjarnhimlen.se/comp/ppcomp.html)
-with observer parallax; tests compare against
-[JPL Horizons](https://ssd.jpl.nasa.gov/horizons/manual.html) airless azimuth/elevation.
+with observer parallax, checked against [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/manual.html).
+See the [U.S. Naval Observatory's rise and set definitions](https://aa.usno.navy.mil/faq/RST_defs)
+for the difference between geometric elevation and visible rise and set.

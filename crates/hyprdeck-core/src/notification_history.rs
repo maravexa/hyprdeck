@@ -113,7 +113,10 @@ impl NotificationHistory {
     /// Test Open eligibility without making a compositor or D-Bus call.
     pub fn can_open(&self, key: u64) -> bool {
         let state = self.0.lock().expect("notification history lock");
-        state.open_targets.contains_key(&key)
+        state
+            .open_targets
+            .get(&key)
+            .is_some_and(|target| target.default_action || target.window.is_some())
     }
 
     /// Check eligibility against current compositor windows when available.
@@ -141,7 +144,7 @@ impl NotificationHistory {
             .map(|window| window.address.as_str())
             .collect();
         let mut changed = false;
-        state.open_targets.retain(|_, target| {
+        for target in state.open_targets.values_mut() {
             if target
                 .window
                 .as_ref()
@@ -150,8 +153,7 @@ impl NotificationHistory {
                 target.window = None;
                 changed = true;
             }
-            target.default_action || target.window.is_some()
-        });
+        }
         if changed {
             state.revision = state.revision.wrapping_add(1);
         }
@@ -160,7 +162,32 @@ impl NotificationHistory {
 
     pub fn open_target(&self, key: u64) -> Option<NotificationOpenTarget> {
         let state = self.0.lock().expect("notification history lock");
-        state.open_targets.get(&key).cloned()
+        state
+            .open_targets
+            .get(&key)
+            .filter(|target| target.default_action || target.window.is_some())
+            .cloned()
+    }
+
+    /// Install only a live lookup belonging to that exact notification revision.
+    pub fn set_open_window(&self, resolved: NotificationOpenTarget) -> bool {
+        let Some(window) = resolved.window else {
+            return false;
+        };
+        let mut state = self.0.lock().expect("notification history lock");
+        let Some(target) = state.open_targets.values_mut().find(|target| {
+            target.id == resolved.id
+                && target.generation == resolved.generation
+                && target.sender == resolved.sender
+        }) else {
+            return false;
+        };
+        if target.window.as_ref() == Some(&window) {
+            return false;
+        }
+        target.window = Some(window);
+        state.revision = state.revision.wrapping_add(1);
+        true
     }
 
     pub fn revoke_open(&self, id: u32) -> bool {

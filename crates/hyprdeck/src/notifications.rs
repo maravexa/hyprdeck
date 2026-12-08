@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -11,7 +12,7 @@ use hyprdeck_core::notification_history::valid_desktop_entry;
 use hyprdeck_core::{NotificationAction, NotificationRequest};
 use serde::Deserialize;
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, Semaphore, mpsc},
     time::timeout,
 };
 use zbus::{
@@ -24,10 +25,13 @@ const OBJECT: &str = "/org/freedesktop/Notifications";
 const LOOKUP_TIMEOUT: Duration = Duration::from_millis(250);
 const ACTIVATION_TIMEOUT: Duration = Duration::from_millis(600);
 const MAX_OWNER_RECORDS: usize = 512;
+const MAX_WINDOW_LOOKUPS: usize = 8;
+const SIGNAL_TIMEOUT: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub enum NotificationCommand {
     Notify(NotificationRequest),
+    FoundWindow(NotificationOpenTarget),
     Close(u32),
     SenderGone(String),
 }
@@ -84,6 +88,7 @@ struct NotificationService {
     tx: mpsc::UnboundedSender<NotificationCommand>,
     owners: Mutex<Owners>,
     hypr_socket: Option<PathBuf>,
+    window_lookups: Arc<Semaphore>,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -122,32 +127,21 @@ impl NotificationService {
             })
             .collect();
         let default_action = actions.iter().any(|action| action.key == "default");
-        let window = if let Some(socket) = &self.hypr_socket {
-            timeout(LOOKUP_TIMEOUT, async {
-                let pid = peer_pid(connection, sender).await?;
-                unique_window(socket, pid).await
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
         let mut owners = self.owners.lock().await;
         let (id, generation) = owners.assign(sender, replaces_id);
-        let open_target = (default_action || window.is_some()).then(|| NotificationOpenTarget {
+        let target = NotificationOpenTarget {
             id,
             sender: sender.to_owned(),
             generation,
             default_action,
-            window,
-        });
+            window: None,
+        };
         let request = NotificationRequest {
             id,
             app_name,
             app_icon,
             desktop_entry,
-            open_target,
+            open_target: Some(target.clone()),
             summary,
             body,
             actions,
@@ -155,6 +149,20 @@ impl NotificationService {
         };
         if self.tx.send(NotificationCommand::Notify(request)).is_err() {
             tracing::warn!("notification service stopped before request could be displayed");
+            return id;
+        }
+        drop(owners);
+        // A sender must never wait for compositor IPC. Even a wedged
+        // compositor has no effect on the response to Notify.
+        if let (Some(socket), Ok(permit)) = (
+            self.hypr_socket.clone(),
+            self.window_lookups.clone().try_acquire_owned(),
+        ) {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                discover_window(connection, socket, target).await;
+            });
         }
         id
     }
@@ -261,8 +269,42 @@ fn window_for_pid(clients: &[Client], pid: u32) -> Option<NotificationWindow> {
     })
 }
 
-async fn focus_sender_window(socket: &Path, target: &NotificationWindow, pid: u32) -> bool {
-    if target.pid != pid {
+async fn discover_window(
+    connection: Connection,
+    socket: PathBuf,
+    mut target: NotificationOpenTarget,
+) {
+    let Ok(Some(window)) = timeout(LOOKUP_TIMEOUT, async {
+        let pid = peer_pid(&connection, &target.sender).await?;
+        unique_window(&socket, pid).await
+    })
+    .await
+    else {
+        return;
+    };
+    target.window = Some(window);
+    let Ok(interface) = connection
+        .object_server()
+        .interface::<_, NotificationService>(OBJECT)
+        .await
+    else {
+        return;
+    };
+    let service = interface.get().await;
+    let owners = service.owners.lock().await;
+    if owners.owns(&target) {
+        let _ = service.tx.send(NotificationCommand::FoundWindow(target));
+    }
+}
+
+async fn focus_sender_window(
+    socket: &Path,
+    target: &NotificationOpenTarget,
+    window: &NotificationWindow,
+    pid: u32,
+    owners: &Mutex<Owners>,
+) -> bool {
+    if window.pid != pid {
         return false;
     }
     let Some(clients) = clients(socket).await else {
@@ -272,10 +314,13 @@ async fn focus_sender_window(socket: &Path, target: &NotificationWindow, pid: u3
         .iter()
         .filter(|client| client.pid == pid)
         .filter_map(Client::normal_address)
-        .find(|address| *address == target.address);
+        .find(|address| *address == window.address);
     let Some(address) = real_address else {
         return false;
     };
+    if !owners.lock().await.owns(target) {
+        return false;
+    }
     // Hyprland focuswindow follows the window onto its workspace and display.
     // Using one native dispatch avoids input and separate workspace races.
     let payload = format!("/dispatch focuswindow address:0x{address}");
@@ -295,15 +340,17 @@ async fn activate(
         .await
         .ok()?;
     let service = interface.get().await;
-    let owners = service.owners.lock().await;
-    if !owners.owns(target) {
+    if !service.owners.lock().await.owns(target) {
         return Some(false);
     }
     let pid = peer_pid(connection, &target.sender).await?;
     let focused = if let Some(window) = &target.window {
-        timeout(LOOKUP_TIMEOUT, focus_sender_window(socket, window, pid))
-            .await
-            .unwrap_or(false)
+        timeout(
+            LOOKUP_TIMEOUT,
+            focus_sender_window(socket, target, window, pid, &service.owners),
+        )
+        .await
+        .unwrap_or(false)
     } else {
         false
     };
@@ -312,16 +359,23 @@ async fn activate(
     }
     // Do not call arbitrary methods, run a command, or use data from the body.
     // Only the original unique D-Bus peer receives a standard default callback.
-    connection
-        .emit_signal(
+    let owners = service.owners.lock().await;
+    if !owners.owns(target) {
+        return Some(false);
+    }
+    timeout(
+        SIGNAL_TIMEOUT,
+        connection.emit_signal(
             Some(target.sender.as_str()),
             OBJECT,
             INTERFACE,
             "ActionInvoked",
             &(target.id, "default"),
-        )
-        .await
-        .ok()?;
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
     Some(true)
 }
 
@@ -356,6 +410,7 @@ async fn start_with_socket(
         .name(INTERFACE)
         .serve_at(OBJECT, NotificationService {
             tx: tx.clone(), owners: Mutex::new(Owners::default()), hypr_socket,
+            window_lookups: Arc::new(Semaphore::new(MAX_WINDOW_LOOKUPS)),
         })
         .build().await?;
     let bus = DBusProxy::new(&connection).await?;
@@ -500,13 +555,20 @@ mod tests {
         };
         assert_eq!(old_req.desktop_entry, "sample.desktop");
         let old_target = old_req.open_target.unwrap();
+        assert!(old_target.window.is_none());
+        assert!(
+            matches!(rx.recv().await, Some(NotificationCommand::FoundWindow(target)) if target.id == old_id && target.window.is_some())
+        );
 
         let foreign_id = notify_test(&proxy_b, old_id, &[]).await;
         assert_ne!(foreign_id, old_id);
         let Some(NotificationCommand::Notify(foreign_req)) = rx.recv().await else {
             panic!("missing second notification")
         };
-        let fallback = foreign_req.open_target.unwrap();
+        let Some(NotificationCommand::FoundWindow(fallback)) = rx.recv().await else {
+            panic!("missing verified window")
+        };
+        assert_eq!(foreign_req.id, fallback.id);
         assert!(!fallback.default_action);
         assert!(open_notification(&server, &socket, fallback).await);
         assert_eq!(
@@ -523,7 +585,10 @@ mod tests {
         let Some(NotificationCommand::Notify(req)) = rx.recv().await else {
             panic!("missing replacement notification")
         };
-        let target = req.open_target.unwrap();
+        let Some(NotificationCommand::FoundWindow(target)) = rx.recv().await else {
+            panic!("missing replacement window")
+        };
+        assert_eq!(req.id, target.id);
         assert!(!open_notification(&server, &socket, old_target).await);
         assert!(focus_rx.try_recv().is_err());
         assert!(open_notification(&server, &socket, target.clone()).await);

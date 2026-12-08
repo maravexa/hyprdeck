@@ -1,12 +1,35 @@
 # HyprDeck agent handoff
 
-Status: session authority, the supervised local adapter pipe and the
-noninteractive cue renderer are implemented and tested in isolation. The panel
-event loop now routes the separate Stop surface directly to the broker and
-uses an explicitly empty input region for the decoration. The overlay remains
-dormant: a production button-to-adapter activation path, reviewed app
-adapter and native physical click test are not yet present. No user input is captured or injected. The existing [FestQuest verification workflow][qa]
-can already pair a real game response with the selected compositor window.
+Status: the local panel offers an opt-in, single-action GNOME Calculator
+pilot. It does not expose generalized agent input, keyboard or pointer capture,
+screen sharing, a remote transport, or a generic accessibility action interface.
+The existing [FestQuest verification workflow][qa] remains independent.
+
+## Calculator pilot
+
+1. Focus the distribution-packaged native Wayland GNOME Calculator in Basic
+   mode and enter a short example expression. The reviewed executable must be
+   `/usr/bin/gnome-calculator`; unrecognized build paths are unsupported.
+2. From the *same* Hyprland instance, issue
+   `hyprdeck --offer-calculator-handoff` (for example through a local binding).
+   This only asks the running panel to present a 20-second local offer. No
+   permission is inherited from the requester, and the calculator must still
+   be focused when the prompt is accepted.
+3. Click **Allow Calculator Clear**. The orange frame, Sentinel badge and
+   workspace square identify the grant. **Clear calculator** requests the
+   single reviewed action; **Display cleared** requires an independent check
+   of the calculator display. **Stop Sentinel** always ends only the writer.
+
+The pilot requires system Python/GIO and an available AT-SPI bus. It checks
+that exactly one native top-level and matching accessibility subtree belong
+to the pinned app. If the named control, target, or verification is ambiguous,
+it performs no action or closes the handoff. It neither reads other apps'
+content nor logs the expression. It does not move the pointer, so no cursor
+ring is displayed for the named action. Output moves, rotations, fractional
+scaling, and spanning two outputs end or refuse this grant rather than showing
+an unverified frame. The generic cross-output rollout is not part of this
+pilot. A program with independent access to the same Wayland seat is outside
+this panel's trust boundary.
 
 ## What the user sees
 
@@ -33,7 +56,7 @@ The read-only grant helper samples the active Hyprland window twice, checks
 the exact native application ID and reviewed packaged executable, and pins
 its process birth and compositor socket identity. Its 20-second proposal is
 consumed on approval and rejects a fresh observation of any different target.
-It is not a compositor focus lock or a live authorization entry point.
+It is not an atomic compositor focus lock.
 Bind the grant to compositor instance, window, PID and process start time.
 Only a trusted, current compositor observation may authorize a dispatch.
 Moving the window updates the cue; reusing a window address or PID never

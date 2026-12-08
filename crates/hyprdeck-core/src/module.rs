@@ -151,6 +151,12 @@ pub trait PanelModule: Send {
     /// should be scheduled.
     fn update(&mut self, ctx: &UpdateContext<'_>) -> bool;
 
+    /// Signal the active local handoff workspace to relevant visual modules.
+    /// This is not an authorization or input path.
+    fn set_handoff_workspace(&mut self, _workspace: Option<i32>) -> bool {
+        false
+    }
+
     /// Render the module into `canvas` within the given `bounds`.
     ///
     /// The pixmap is shared across all modules in the panel; modules must

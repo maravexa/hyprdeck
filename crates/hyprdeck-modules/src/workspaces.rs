@@ -70,6 +70,7 @@ pub struct WorkspacesModule {
     /// Snapshot of workspaces from the last `update()` call.
     workspaces: Vec<Workspace>,
     active_id: i32,
+    handoff_workspace: Option<i32>,
     /// Output whose panel owns this module. Needed at render time to make
     /// remote workspaces visibly distinct from local ones.
     output_name: String,
@@ -81,6 +82,7 @@ impl WorkspacesModule {
             config,
             workspaces: Vec::new(),
             active_id: 1,
+            handoff_workspace: None,
             output_name: String::new(),
         }
     }
@@ -166,6 +168,14 @@ impl PanelModule for WorkspacesModule {
         changed
     }
 
+    fn set_handoff_workspace(&mut self, workspace: Option<i32>) -> bool {
+        if self.handoff_workspace == workspace {
+            return false;
+        }
+        self.handoff_workspace = workspace;
+        true
+    }
+
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         // Squares fill the full bar height — no top/bottom gap.
         let slot = bounds.height;
@@ -192,6 +202,11 @@ impl PanelModule for WorkspacesModule {
                 theme.colors.urgent,
             );
 
+            let (bg, text_color) = if self.handoff_workspace == Some(ws.id) {
+                (hyprdeck_core::handoff_visual::ORANGE, [24, 15, 10, 255])
+            } else {
+                (bg, text_color)
+            };
             render_utils::fill_rounded_rect(canvas, slot_rect, bg, radius);
 
             // Draw label — bold, large font that fills the square.

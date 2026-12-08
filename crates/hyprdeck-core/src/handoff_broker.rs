@@ -150,6 +150,14 @@ impl LocalHandoffBroker {
         self.authority.view(now)
     }
 
+    /// Whether a previous invocation is awaiting a verified adapter receipt.
+    /// A closed writer is distinct from a successful receipt.
+    pub fn action_pending(&mut self, id: HandoffId, now: Instant) -> Option<bool> {
+        self.reap(now);
+        let writer = self.writer.as_ref().filter(|w| w.id == id)?;
+        Some(writer.outstanding.load(Ordering::Acquire))
+    }
+
     pub fn invoke(
         &mut self,
         id: HandoffId,

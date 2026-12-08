@@ -10,6 +10,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 const REFRESH_COMMAND: &[u8] = b"refresh\n";
+const CALCULATOR_OFFER: &str = "offer-calculator ";
+
+pub enum InstanceRequest {
+    Refresh,
+    OfferCalculator,
+    Unknown,
+}
 
 /// Result of attempting to claim HyprDeck's runtime control socket.
 pub enum InstanceClaim {
@@ -82,15 +89,63 @@ impl InstanceControl {
         Ok(InstanceClaim::Primary(Self { listener, path }))
     }
 
-    /// Wait for and validate one refresh request.
-    pub async fn receive_refresh(&self) -> io::Result<bool> {
-        let (mut stream, _) = self.listener.accept().await?;
-        let mut buffer = [0_u8; 64];
-        let read = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buffer))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control request timed out"))??;
-        Ok(buffer[..read].trim_ascii() == b"refresh")
+    /// Requests can only create a local offer, never approve or invoke it.
+    pub async fn request_calculator_offer() -> io::Result<()> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wayland runtime"))?;
+        let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no Hyprland instance"))?;
+        if !valid_signature(&signature) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid compositor identity",
+            ));
+        }
+        let mut stream =
+            UnixStream::connect(PathBuf::from(runtime).join("hyprdeck/control.sock")).await?;
+        stream
+            .write_all(format!("{CALCULATOR_OFFER}{signature}\n").as_bytes())
+            .await?;
+        stream.shutdown().await
     }
+
+    /// Validate one complete request, with no approval or invocation verbs.
+    pub async fn receive_request(&self) -> io::Result<InstanceRequest> {
+        let (mut stream, _) = self.listener.accept().await?;
+        let mut buffer = Vec::with_capacity(161);
+        let _ = tokio::time::timeout(
+            Duration::from_millis(400),
+            (&mut stream).take(161).read_to_end(&mut buffer),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control request timed out"))??;
+        match std::str::from_utf8(&buffer) {
+            Ok("refresh\n") => Ok(InstanceRequest::Refresh),
+            Ok(command) => {
+                let signature = command
+                    .strip_prefix(CALCULATOR_OFFER)
+                    .and_then(|s| s.strip_suffix('\n'));
+                if signature.is_some_and(|s| {
+                    valid_signature(s)
+                        && std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+                            .is_ok_and(|value| value == s)
+                }) {
+                    Ok(InstanceRequest::OfferCalculator)
+                } else {
+                    Ok(InstanceRequest::Unknown)
+                }
+            }
+            Err(_) => Ok(InstanceRequest::Unknown),
+        }
+    }
+}
+
+fn valid_signature(signature: &str) -> bool {
+    !signature.is_empty()
+        && signature.len() <= 128
+        && signature
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 impl Drop for InstanceControl {
@@ -129,7 +184,10 @@ mod tests {
             InstanceControl::claim_at(path.clone()).await.unwrap(),
             InstanceClaim::RefreshedExisting
         ));
-        assert!(primary.receive_refresh().await.unwrap());
+        assert!(matches!(
+            primary.receive_request().await.unwrap(),
+            InstanceRequest::Refresh
+        ));
 
         drop(primary);
         let _ = fs::remove_dir(path.parent().unwrap());

@@ -33,6 +33,7 @@ use wayland_client::{
 
 mod borrowed_fd;
 mod handoff_overlay;
+mod handoff_session;
 mod instance;
 mod notifications;
 
@@ -45,7 +46,8 @@ use hyprdeck_core::{
 use tokio::sync::mpsc;
 
 use crate::borrowed_fd::BorrowedAsyncFd;
-use crate::instance::{InstanceClaim, InstanceControl};
+use crate::handoff_session::Purpose;
+use crate::instance::{InstanceClaim, InstanceControl, InstanceRequest};
 use crate::notifications::NotificationCommand;
 
 const POPUP_LEAVE_GRACE: Duration = Duration::from_millis(300);
@@ -126,6 +128,8 @@ struct AppState {
     /// A short grace period lets the pointer cross panel/popup surface seams.
     popup_close: PopupCloseTracker,
     visible_handoff: Option<handoff_overlay::HandoffOverlay>,
+    handoff: handoff_session::Controller,
+    handoff_tx: mpsc::Sender<handoff_session::Message>,
 }
 
 /// One configured notification overlay. It intentionally does not reuse the
@@ -202,6 +206,8 @@ impl AppState {
         if let Some(mut overlay) = self.visible_handoff.take() {
             overlay.stop();
         }
+        self.handoff.close();
+        self.app.set_handoff_workspace(None);
     }
 
     fn reload_bar(
@@ -1094,13 +1100,34 @@ impl PointerHandler for AppState {
                 }
 
                 PointerEventKind::Press { button, .. } => {
-                    if self
-                        .visible_handoff
+                    let id = event.surface.id();
+                    if let Some(offer) = self
+                        .handoff
+                        .offer
                         .as_ref()
-                        .is_some_and(|o| o.stop_surface(&event.surface.id()))
+                        .filter(|o| o.overlay.contains(&id))
                     {
                         if *button == BTN_LEFT {
-                            self.stop_visible_handoff();
+                            if offer.overlay.approve_x(event.position.0) {
+                                self.request_handoff_observation(Purpose::Approve);
+                            } else {
+                                self.stop_visible_handoff();
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(overlay) = self
+                        .visible_handoff
+                        .as_ref()
+                        .filter(|o| o.stop_surface(&id))
+                    {
+                        if *button == BTN_LEFT {
+                            if handoff_overlay::HandoffOverlay::stop_x(event.position.0) {
+                                self.stop_visible_handoff();
+                                info!("Calculator handoff stopped by local pointer");
+                            } else if overlay.can_invoke() {
+                                self.request_handoff_observation(Purpose::Invoke);
+                            }
                         }
                         continue;
                     }
@@ -1319,6 +1346,10 @@ impl LayerShellHandler for AppState {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
         let surface_id = layer.wl_surface().id();
         info!("Layer surface closed ({:?})", surface_id);
+        if self.handoff.pending_surface(&surface_id) {
+            self.stop_visible_handoff();
+            return;
+        }
         if self
             .visible_handoff
             .as_ref()
@@ -1385,6 +1416,18 @@ impl LayerShellHandler for AppState {
             surface_id, configure.new_size
         );
 
+        if let Some(offer) = self
+            .handoff
+            .offer
+            .as_mut()
+            .filter(|o| o.overlay.contains(&surface_id))
+        {
+            if let Err(err) = offer.overlay.configured() {
+                warn!(%err, "could not draw Calculator handoff offer");
+                self.stop_visible_handoff();
+            }
+            return;
+        }
         if let Some(overlay) = self.visible_handoff.as_mut()
             && overlay.contains(&surface_id)
         {
@@ -1553,6 +1596,10 @@ struct Cli {
     /// Validate a HyprDeck TOML file, print JSON diagnostics, and exit.
     #[arg(long, value_name = "PATH")]
     validate_config: Option<std::path::PathBuf>,
+
+    /// Ask the running panel to offer a local, single-action Calculator handoff.
+    #[arg(long, conflicts_with_all = ["print_config_schema", "validate_config"])]
+    offer_calculator_handoff: bool,
 }
 
 fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes::ThemeLoadError> {
@@ -1589,6 +1636,10 @@ fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── 0. Parse CLI (handles --version / -V and exits early) ────────────────
     let cli = Cli::parse();
+    if cli.offer_calculator_handoff {
+        InstanceControl::request_calculator_offer().await?;
+        return Ok(());
+    }
     if cli.print_config_schema {
         println!(
             "{}",
@@ -1689,6 +1740,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let registry_state = RegistryState::new(&globals);
     let seat_state = SeatState::new(&globals, &qh);
 
+    let (handoff_tx, mut handoff_rx) = mpsc::channel(4);
     let mut app_state = AppState {
         app,
         registry_state,
@@ -1708,6 +1760,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         notification_output: None,
         popup_close: PopupCloseTracker::default(),
         visible_handoff: None,
+        handoff: handoff_session::Controller::default(),
+        handoff_tx,
     };
 
     // Initial roundtrip: enumerates Wayland outputs (populates wl_outputs).
@@ -1782,18 +1836,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 app_state.app.shutdown = true;
             }
 
-            refresh = instance_control.receive_refresh() => {
-                match refresh {
-                    Ok(true) => {
+            request = instance_control.receive_request() => {
+                match request {
+                    Ok(InstanceRequest::Refresh) => {
                         let state = hypr_state.read().await;
                         if let Err(error) = app_state.reload_bar(&config_path, &state, &qh) {
                             warn!(?error, "could not refresh HyprDeck configuration");
                         }
                     }
-                    Ok(false) => warn!("ignored unknown HyprDeck control command"),
+                    Ok(InstanceRequest::OfferCalculator) => app_state.request_handoff_observation(Purpose::Offer),
+                    Ok(InstanceRequest::Unknown) => warn!("ignored unknown HyprDeck control command"),
                     Err(error) => warn!(?error, "HyprDeck control socket failed"),
                 }
             }
+
+            Some(message) = handoff_rx.recv() => app_state.receive_handoff(message, &qh),
 
             command = notification_rx.recv(), if notification_service_active => {
                 if let Some(command) = command
@@ -1823,6 +1880,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 match event {
                     Ok(ev) => {
                         trace!("Hyprland event: {:?}", ev);
+                        if app_state.handoff.lost_focus(&ev) {
+                            app_state.stop_visible_handoff();
+                        }
 
                         // HyprState was already updated by the socket reader task
                         // (state update happens before broadcast). Run an immediate
@@ -1843,6 +1903,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         warn!("Hyprland event receiver lagged by {} events", n);
+                        app_state.stop_visible_handoff();
                         // Mark all panels dirty so they re-read current state on
                         // the next tick rather than rendering stale content.
                         for output in app_state.app.outputs.values_mut() {
@@ -1873,6 +1934,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
             _ = popup_close_interval.tick() => {
                 app_state.close_expired_popups();
+                app_state.tick_handoff();
             }
 
             // Animation frame (16 ms, only while animating)

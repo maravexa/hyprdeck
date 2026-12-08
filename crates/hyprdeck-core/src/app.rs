@@ -74,6 +74,18 @@ impl App {
         self.outputs.insert(name, output);
     }
 
+    /// Draw the non-authoritative workspace cue only on the observed output.
+    pub fn set_handoff_workspace(&mut self, target: Option<(&str, i32)>) {
+        for (name, output) in &mut self.outputs {
+            let local = target.filter(|(owner, _)| *owner == name).map(|(_, id)| id);
+            for panel in &mut output.panels {
+                for module in &mut panel.modules {
+                    panel.dirty |= module.set_handoff_workspace(local);
+                }
+            }
+        }
+    }
+
     /// Called when a Wayland output is removed (monitor unplugged).
     pub fn remove_output(&mut self, name: &str) {
         tracing::info!("Removing output '{}'", name);

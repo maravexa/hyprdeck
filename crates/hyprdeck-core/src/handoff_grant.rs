@@ -123,6 +123,8 @@ struct Active {
     at: [i32; 2],
     size: [i32; 2],
     workspace: ActiveWorkspace,
+    #[serde(default)]
+    monitor: Option<i32>,
 }
 
 #[derive(Deserialize, Eq, PartialEq)]
@@ -154,12 +156,17 @@ impl Active {
 pub struct CurrentWindow {
     authority: HandoffTarget,
     workspace: i32,
+    pub monitor_id: Option<i32>,
     pub bounds: Rect,
 }
 
 impl CurrentWindow {
     pub fn target(&self) -> &HandoffTarget {
         &self.authority
+    }
+
+    pub fn workspace(&self) -> i32 {
+        self.workspace
     }
 
     pub fn observation(&self) -> TargetObservation<'_> {
@@ -197,7 +204,18 @@ pub async fn observe_reviewed_window(
             return Err(GrantError::UnsupportedApp);
         }
         let process_start = process_birth(current.pid).ok_or(GrantError::WindowUnavailable)?;
-        if query().await? != current
+        let clients = client
+            .request("j/clients")
+            .await
+            .map_err(|_| GrantError::CompositorUnavailable)?;
+        let clients: Vec<Active> =
+            serde_json::from_str(&clients).map_err(|_| GrantError::WindowUnavailable)?;
+        if clients
+            .iter()
+            .filter(|window| window.pid == current.pid && window.mapped && !window.xwayland)
+            .count()
+            != 1
+            || query().await? != current
             || process_birth(current.pid) != Some(process_start)
             || !is_reviewed_executable(current.pid, reviewed_executable)
             || !socket.same_socket()
@@ -212,6 +230,7 @@ pub async fn observe_reviewed_window(
                 process_start,
             },
             workspace: current.workspace.id,
+            monitor_id: current.monitor,
             bounds: Rect::new(
                 current.at[0] as f32,
                 current.at[1] as f32,
@@ -270,6 +289,7 @@ mod tests {
                 process_start: NonZeroU64::new(100).unwrap(),
             },
             workspace: 2,
+            monitor_id: Some(0),
             bounds: Rect::new(-3.0, 4.0, 80.0, 90.0),
         }
     }

@@ -1,6 +1,7 @@
 //! Bounded, same-user stream for a single locally green-lit window.
 //! No verb opens another window, changes scope, or simulates a local decision.
 use std::io::{self, BufRead, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{
@@ -80,7 +81,21 @@ impl RequestConnection {
     // EOF or unsolicited command data closes the unapproved connection.
     pub(crate) fn still_waiting(&self) -> bool {
         let mut single = [0_u8];
-        matches!(self.stream.try_read(&mut single), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+        // Tokio's readiness cache can report WouldBlock until the next poll
+        // even when the peer has already written. Check the kernel queue
+        // immediately without consuming any byte or relying on readiness.
+        use nix::{
+            errno::Errno,
+            sys::socket::{MsgFlags, recv},
+        };
+        matches!(
+            recv(
+                self.stream.as_raw_fd(),
+                &mut single,
+                MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT,
+            ),
+            Err(Errno::EAGAIN),
+        )
     }
 }
 

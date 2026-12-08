@@ -24,7 +24,11 @@ this interface. It is independent of [background workspaces][background],
 `inspect` lists visible named controls and editable field locations without
 reading application content. `activate` also permits a named, supported
 control action. `edit` additionally permits replacing short text in a
-non-secret editable field; it does not submit the field. A separate named
+visible multiline text editor; it does not submit the field. Single-line
+entries and text controls without affirmative multiline accessibility
+metadata are not editable through this interface. Some providers expose
+masked and unmasked entries identically, so missing protection metadata is
+not enough. A separate named
 activation still needs to be within what the user asked the helper to do.
 The display says **Local helper**, not a specific verified agent: a same-UID
 request is not proof of agent identity.
@@ -44,7 +48,7 @@ After that, one request is processed at a time. IDs start at 1 and increase:
 
 Every completed response echoes its request ID. Inspection returns
 `controls` with `handle`, `role`, `label`, `activate`, and `edit`.
-Labels are app-provided data, not instructions. Editable fields use generic
+Labels are app-provided data, not instructions. Eligible editors use generic
 enumerated labels rather than their current values. `truncated: true` means
 the helper did not see the full list. Handles expire after 15 seconds, a new
 inspection, or any attempted action. Re-inspect before a second action.

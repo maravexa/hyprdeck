@@ -34,7 +34,8 @@ SNAPSHOT_TTL = 15.0
 WORK_BUDGET = 1.8
 
 # Stable AT-SPI wire enums, not localized role or state names.
-EDITABLE, FOCUSABLE, SENSITIVE, SHOWING, STALE, VISIBLE = 7, 11, 24, 25, 27, 30
+EDITABLE, FOCUSABLE, MULTI_LINE = 7, 11, 17
+SENSITIVE, SHOWING, SINGLE_LINE, STALE, VISIBLE = 24, 25, 26, 27, 30
 DEFUNCT, ICONIFIED, MANAGES_DESCENDANTS, READ_ONLY = 6, 15, 31, 43
 TOP_LEVEL = {16, 23, 69}  # dialog, frame, window
 SKIP_SUBTREE = {40, 60, 78}  # password text, terminal, embedded foreign context
@@ -268,7 +269,13 @@ class Session:
         # Never ask the Accessible Name of an input field: some bridges derive it
         # from the entered contents. Never publish Text, Value, or descriptions.
         if role in TEXT_ROLES:
-            if (not has(states, EDITABLE) or not has(states, FOCUSABLE)
+            # Masked GtkEntry and normal GtkEntry can publish the same
+            # generic AT-SPI role and attributes. Never probe their values
+            # or assume missing protection metadata means ordinary text.
+            # Only a provider's affirmative multi-line editor state is
+            # supported, and conflicting state always refuses the widget.
+            if (not has(states, MULTI_LINE) or has(states, SINGLE_LINE)
+                    or not has(states, EDITABLE) or not has(states, FOCUSABLE)
                     or has(states, READ_ONLY) or TEXT not in interfaces
                     or EDITABLE_TEXT not in interfaces):
                 return None
@@ -327,8 +334,8 @@ class Session:
                     editable += 1
                 controls.append({
                     "handle": handle,
-                    "role": "text field" if control.edit else BUTTON_ROLES[role],
-                    "label": f"Text field {editable}" if control.edit else control.label,
+                    "role": "text area" if control.edit else BUTTON_ROLES[role],
+                    "label": f"Text area {editable}" if control.edit else control.label,
                     "activate": control.action is not None and self.scope != "inspect",
                     "edit": control.edit and self.scope == "edit",
                 })

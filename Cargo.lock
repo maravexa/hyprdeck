@@ -777,6 +777,7 @@ dependencies = [
  "hyprdeck-core",
  "hyprdeck-modules",
  "hyprdeck-themes",
+ "nix",
  "serde",
  "serde_json",
  "smithay-client-toolkit",

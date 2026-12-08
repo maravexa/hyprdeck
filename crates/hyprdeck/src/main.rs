@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
     delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState as SctkOutputState},
@@ -48,7 +48,10 @@ use tokio::sync::mpsc;
 
 use crate::borrowed_fd::BorrowedAsyncFd;
 use crate::handoff_session::Purpose;
-use crate::instance::{InstanceClaim, InstanceControl, InstanceRequest};
+use crate::instance::{
+    AGENT_RELOAD_TIMEOUT, AgentReload, InstanceClaim, InstanceControl, InstanceRequest,
+    acknowledge_agent_reload,
+};
 use crate::notifications::NotificationCommand;
 
 const POPUP_LEAVE_GRACE: Duration = Duration::from_millis(300);
@@ -295,6 +298,29 @@ impl AppState {
         changed
     }
 
+    fn panels_ready(&self) -> bool {
+        let mut panels = self
+            .app
+            .outputs
+            .values()
+            .flat_map(|output| &output.panels)
+            .peekable();
+        panels.peek().is_some()
+            && panels.all(|panel| panel.layer_surface.is_some() && panel.surface_configured)
+    }
+
+    fn announce_agent_reload(
+        &mut self,
+        metadata: &AgentReload,
+        state: &hyprdeck_core::HyprState,
+        qh: &QueueHandle<AppState>,
+    ) {
+        self.notification_center
+            .notify_agent_reload(metadata.display_lines(), Instant::now());
+        self.sync_notification_surfaces(state, qh, true);
+        info!("posted local agent reload notice");
+    }
+
     fn process_notification(&mut self, command: NotificationCommand) -> bool {
         let config = &self.app.config.notifications;
         match command {
@@ -388,6 +414,13 @@ impl AppState {
             layer.set_size(config.width, NOTIFICATION_HEIGHT);
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if notification.is_agent_reload() {
+                if let Ok(empty) = Region::new(&self.compositor_state) {
+                    layer.wl_surface().set_input_region(Some(empty.wl_region()));
+                } else {
+                    continue;
+                }
+            }
             layer.set_margin(
                 placement.top,
                 placement.right,
@@ -1595,6 +1628,23 @@ struct Cli {
     /// one connection to send bounded JSON lines on stdin after approval.
     #[arg(long, value_enum, conflicts_with_all = ["print_config_schema", "validate_config"])]
     window_control: Option<handoff_protocol::Scope>,
+
+    /// Refresh HyprDeck and show an orange local receipt, or show it on
+    /// startup when launching a replacement after the old panel exits.
+    #[arg(long, conflicts_with_all = ["print_config_schema", "validate_config", "window_control"])]
+    agent_reload: bool,
+
+    /// Agent name to display in the local reload receipt (optional).
+    #[arg(long, requires = "agent_reload", value_name = "NAME")]
+    agent: Option<String>,
+
+    /// Short human-readable reload reason (optional).
+    #[arg(long, requires = "agent_reload", value_name = "REASON")]
+    reason: Option<String>,
+
+    /// Build or configuration revision (optional).
+    #[arg(long, requires = "agent_reload", value_name = "REVISION")]
+    revision: Option<String>,
 }
 
 fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes::ThemeLoadError> {
@@ -1667,7 +1717,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     info!("HyprDeck starting");
 
-    let instance_control = match InstanceControl::claim_default().await? {
+    let metadata = if cli.agent_reload {
+        Some(
+            AgentReload {
+                agent: cli.agent,
+                reason: cli.reason,
+                revision: cli.revision,
+            }
+            .validate()?,
+        )
+    } else {
+        None
+    };
+    let instance_control = match InstanceControl::claim_default(metadata.as_ref()).await? {
         InstanceClaim::Primary(control) => control,
         InstanceClaim::RefreshedExisting => {
             info!("existing HyprDeck instance refreshed; exiting duplicate");
@@ -1818,6 +1880,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_frame_time = tokio::time::Instant::now();
     let mut animating = app_state.app.is_animating();
 
+    // Publish only after committed Wayland panel surfaces have configured.
+    let mut pending_agent_reload =
+        metadata.map(|metadata| (metadata, None, Instant::now() + AGENT_RELOAD_TIMEOUT));
+
     let (control_tx, mut control_rx) = mpsc::channel(4);
     // Keep request parsing independent of Wayland and Stop; an incomplete
     // local socket request must never stall the compositor event loop.
@@ -1849,6 +1915,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         let state = hypr_state.read().await;
                         if let Err(error) = app_state.reload_bar(&config_path, &state, &qh) {
                             warn!(?error, "could not refresh HyprDeck configuration");
+                        }
+                    }
+                    Ok(InstanceRequest::AgentRefresh(metadata, reply)) => {
+                        if pending_agent_reload.is_some() {
+                            warn!("ignored agent reload while an earlier reload is pending");
+                        } else {
+                            let state = hypr_state.read().await;
+                            match app_state.reload_bar(&config_path, &state, &qh) {
+                                Ok(()) => pending_agent_reload = Some((
+                                    metadata, Some(reply), Instant::now() + AGENT_RELOAD_TIMEOUT
+                                )),
+                                Err(error) => warn!(?error, "could not refresh HyprDeck configuration"),
+                            }
                         }
                     }
                     Ok(InstanceRequest::OfferWindow(conn)) => app_state.request_semantic_window(conn),
@@ -1964,6 +2043,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // After any event, render dirty panels and flush submissions.
         app_state.app.render_dirty();
         event_queue.flush()?;
+
+        if let Some((_, _, deadline)) = &pending_agent_reload {
+            if app_state.app.shutdown || Instant::now() >= *deadline {
+                pending_agent_reload.take();
+                warn!("agent reload did not finish configuring panel surfaces");
+            } else if app_state.panels_ready()
+                && let Some((metadata, reply, _)) = pending_agent_reload.take()
+            {
+                let state = hypr_state.read().await;
+                app_state.announce_agent_reload(&metadata, &state, &qh);
+                event_queue.flush()?;
+                if let Some(reply) = reply {
+                    tokio::spawn(acknowledge_agent_reload(reply));
+                }
+            }
+        }
 
         // Update animating flag.
         animating = app_state.app.is_animating();

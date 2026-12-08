@@ -66,6 +66,10 @@ impl NotificationService {
     }
 
     async fn close_notification(&self, id: u32) {
+        // ID 0 is reserved for the local agent reload receipt.
+        if id == 0 {
+            return;
+        }
         if self.tx.send(NotificationCommand::Close(id)).is_err() {
             tracing::warn!("notification service stopped before notification could close");
         }

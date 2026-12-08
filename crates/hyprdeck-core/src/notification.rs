@@ -39,6 +39,7 @@ pub struct Notification {
     pub body: String,
     pub actions: Vec<NotificationAction>,
     expires_at: Option<Instant>,
+    agent_reload: bool,
 }
 
 impl Notification {
@@ -59,9 +60,15 @@ impl Notification {
             summary: request.summary,
             body: request.body,
             actions: request.actions,
+            agent_reload: false,
             expires_at: (timeout_ms > 0)
                 .then(|| now + Duration::from_millis(u64::from(timeout_ms))),
         }
+    }
+
+    /// Whether the compositor should present this as a local reload receipt.
+    pub fn is_agent_reload(&self) -> bool {
+        self.agent_reload
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -99,6 +106,30 @@ impl NotificationCenter {
             self.notifications.push_back(notification);
             NotificationChange::Added(id)
         }
+    }
+
+    /// Show a distinct local reload receipt. ID 0 is not issued by the
+    /// desktop-notification service, so applications cannot replace it.
+    pub fn notify_agent_reload(
+        &mut self,
+        display_lines: impl IntoIterator<Item = String>,
+        now: Instant,
+    ) {
+        self.close(0);
+        self.notifications.push_back(Notification {
+            id: 0,
+            app_name: "HyprDeck".into(),
+            app_icon: String::new(),
+            summary: "HyprDeck reloaded by an agent".into(),
+            body: display_lines
+                .into_iter()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            actions: Vec::new(),
+            expires_at: Some(now + Duration::from_secs(8)),
+            agent_reload: true,
+        });
     }
 
     pub fn close(&mut self, id: u32) -> Option<NotificationChange> {
@@ -211,13 +242,27 @@ pub fn render_notification(canvas: &mut Canvas, notification: &Notification, the
     let bounds = Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
     canvas.fill_rounded_rect_alpha(
         bounds,
-        theme.colors.background,
+        if notification.agent_reload {
+            [24, 15, 10, 255]
+        } else {
+            theme.colors.background
+        },
         theme.border_radius.max(6.0),
-        theme.opacity,
+        if notification.agent_reload {
+            1.0
+        } else {
+            theme.opacity
+        },
     );
 
     let accent = Rect::new(0.0, 0.0, 4.0, bounds.height);
-    canvas.fill_rounded_rect(accent, theme.colors.accent, 2.0);
+    let orange = crate::handoff_visual::ORANGE;
+    let accent_color = if notification.agent_reload {
+        orange
+    } else {
+        theme.colors.accent
+    };
+    canvas.fill_rounded_rect(accent, accent_color, 2.0);
     let content_x = 16.0;
     let content_width = (bounds.width - content_x - 12.0).max(1.0);
     let title = if notification.summary.trim().is_empty() {
@@ -234,9 +279,26 @@ pub fn render_notification(canvas: &mut Canvas, notification: &Notification, the
             .as_deref()
             .unwrap_or(&theme.fonts.family),
         theme.fonts.size.max(12.0),
-        theme.colors.foreground,
+        if notification.agent_reload {
+            orange
+        } else {
+            theme.colors.foreground
+        },
     );
-    if !notification.body.trim().is_empty() {
+    if notification.agent_reload {
+        let foreground = [255, 236, 227, 255];
+        for (index, line) in notification.body.lines().take(3).enumerate() {
+            // Render plain text, not desktop notification markup. Each field
+            // gets its own row so a long reason cannot hide a supplied revision.
+            canvas.draw_text_ellipsis(
+                line,
+                Rect::new(content_x, 40.0 + index as f32 * 17.0, content_width, 17.0),
+                &theme.fonts.family,
+                12.0,
+                foreground,
+            );
+        }
+    } else if !notification.body.trim().is_empty() {
         let mut muted = theme.colors.foreground;
         muted[3] = muted[3].min(210);
         canvas.draw_text_ellipsis(
@@ -302,6 +364,60 @@ mod tests {
         assert_eq!(
             center.expire(now + Duration::from_millis(11)),
             vec![NotificationChange::Closed(1)]
+        );
+        assert_eq!(center.len(), 1);
+    }
+
+    #[test]
+    fn reload_receipt_is_orange_with_a_distinct_id_and_lifetime() {
+        use crate::panel::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+        let now = Instant::now();
+        let mut center = NotificationCenter::default();
+        center.notify(request(1, 0), &config(), now);
+        center.notify_agent_reload(
+            ["Reason: <b>literal</b>".into(), "Revision: 1deca57".into()],
+            now,
+        );
+        let items: Vec<_> = center.visible(3).collect();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, 0);
+        assert!(items[0].is_agent_reload());
+        assert_eq!(items[0].body, "Reason: <b>literal</b>\nRevision: 1deca57");
+        assert!(!items[1].is_agent_reload());
+        let theme = ThemeContext {
+            colors: ColorPalette {
+                background: [240, 240, 240, 255],
+                foreground: [0, 0, 0, 255],
+                accent: [10, 20, 30, 255],
+                urgent: [0, 0, 0, 255],
+                separator: [0, 0, 0, 255],
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                size: 13.,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.,
+            opacity: 1.,
+            icon_slot_size: 26.,
+            icon_padding: 3.,
+            verbose_text_padding: 3.,
+            module_styles: ResolvedModuleStyles::default(),
+        };
+        let mut canvas = Canvas::new(360, NOTIFICATION_HEIGHT);
+        let offset = (360 * 50 + 2) * 4;
+        render_notification(&mut canvas, items[0], &theme);
+        assert_eq!(
+            &canvas.data()[offset..offset + 4],
+            &crate::handoff_visual::ORANGE
+        );
+        render_notification(&mut canvas, items[1], &theme);
+        assert_eq!(&canvas.data()[offset..offset + 4], &theme.colors.accent);
+        assert_eq!(
+            center.expire(now + Duration::from_secs(8)),
+            [NotificationChange::Closed(0)]
         );
         assert_eq!(center.len(), 1);
     }

@@ -37,6 +37,29 @@ activation still needs to be within what the user asked the helper to do.
 The display says **Local helper**, not a specific verified agent: a same-UID
 request is not proof of agent identity.
 
+## Report an agent-initiated panel reload
+
+Run this from the active Hyprland session, passing metadata as separate
+arguments rather than interpolating it into a shell command:
+
+```sh
+hyprdeck --agent-reload --agent Sentinel --reason 'Adjusted panel scaling' --revision 1deca57
+```
+
+If HyprDeck is already running, this reloads just that panel process's
+configuration. When starting the replacement after the old process exits, pass
+the same flag to the replacement itself. It does not install binaries, kill
+processes, or reload Hyprland. A missing acknowledgement from a running panel
+means the reload is unconfirmed; do not automatically retry.
+
+The orange, non-interactive desktop notice appears once the panel surfaces
+configure. Each metadata field is optional, bounded and rendered literally.
+Use a short public-facing reason, not command output, secrets, or internal
+context. The agent label is supplied by the local caller, not an authenticated
+agent identity. Ordinary HyprDeck starts, refreshes and application
+notifications do not receive this style. The explicit local receipt does not
+require enabling HyprDeck as the desktop notification daemon.
+
 ## Local helper protocol (version 1)
 
 The first JSON line is `{"state":"authorized","version":1,"app":"…","scope":"activate"}`.

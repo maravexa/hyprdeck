@@ -424,18 +424,24 @@ mod popup_density_regression {
             .desired_size(&theme);
         assert!(calendar.height - standalone.height >= 36.);
 
+        let clock_height = modules[0]
+            .popup_content()
+            .unwrap()
+            .desired_size(&theme)
+            .height;
+        let calendar_top = 52 + 12 + (clock_height + 12.).ceil() as u32 + 8 + 6;
         for scale in [1_u32, 2] {
             let mut popup = PopupState::new();
             popup.open(
                 time_details::ID.into(),
-                modules[1].grouped_popup_content(&modules).unwrap(),
+                modules[0].grouped_popup_content(&modules).unwrap(),
             );
             popup.set_buffer_scale(scale as i32);
             let mut pixels = Pixmap::new(412 * scale, 680 * scale).unwrap();
             popup.render(&mut pixels, &theme, Rect::new(0., 0., 412., 680.));
             // The weekday separator should cross both outer day columns, not
             // just the width of the smaller standalone calendar in the center.
-            let y = (310..345).find(|&y| {
+            let y = (calendar_top + 28..calendar_top + 130).find(|&y| {
                 let lit = |x| {
                     let mark = pixels.pixel(x * scale, y * scale).unwrap();
                     let above = pixels.pixel(x * scale, (y - 3) * scale).unwrap();

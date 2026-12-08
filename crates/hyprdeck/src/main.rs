@@ -218,7 +218,7 @@ fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
 }
 
 fn uses_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
-    popup.active_group.as_deref() == Some("time_details")
+    popup.active_group.as_deref() == Some(hyprdeck_modules::time_details::ID)
         || matches!(
             popup.active_module.as_deref(),
             Some(hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID)

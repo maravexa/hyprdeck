@@ -69,6 +69,10 @@ impl PanelModule for TimeTrigger {
         self.0.popup_content()
     }
 
+    fn anchors_center_group(&self) -> bool {
+        self.id() == "clock"
+    }
+
     fn popup_group(&self) -> Option<&str> {
         Some(ID)
     }

@@ -185,6 +185,11 @@ pub trait PanelModule: Send {
         false
     }
 
+    /// Prefer centering this widget instead of the midpoint of its whole group.
+    fn anchors_center_group(&self) -> bool {
+        false
+    }
+
     /// Shared popup identity for widgets that open one combined drawer.
     fn popup_group(&self) -> Option<&str> {
         None

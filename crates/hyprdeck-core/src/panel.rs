@@ -697,6 +697,12 @@ impl ModuleSizeProvider for ModuleSizeAdapter<'_> {
             .map(|m| m.desired_size(self.1))
             .unwrap_or(Size::new(0.0, 0.0))
     }
+
+    fn anchors_center_group(&self, module_id: &str) -> bool {
+        self.0
+            .iter()
+            .any(|m| m.id() == module_id && m.anchors_center_group())
+    }
 }
 
 /// Fully resolved visual style after merging theme defaults with user overrides.

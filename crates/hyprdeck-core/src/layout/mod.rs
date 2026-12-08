@@ -33,6 +33,10 @@ pub struct ModuleGroups {
 /// Decouples layout engine from direct module references.
 pub trait ModuleSizeProvider {
     fn desired_size(&self, module_id: &str) -> Size;
+    /// Optional widget to put at the midpoint within a centered group.
+    fn anchors_center_group(&self, _module_id: &str) -> bool {
+        false
+    }
 }
 
 /// Discriminated union of the three supported layout strategies.
@@ -245,7 +249,21 @@ pub fn linear_layout(
     if !groups.center.is_empty() {
         let available_main = panel_main_extent - pad_main_start - pad_main_end;
         let midpoint = pad_main_start + available_main / 2.0;
-        let mut center_start = midpoint - center_extent / 2.0;
+        let mut before_widget = 0.;
+        let mut center_offset = center_extent / 2.;
+        for id in &groups.center {
+            let size = sizes.desired_size(id);
+            let extent = match axis {
+                Axis::Horizontal => size.width,
+                Axis::Vertical => size.height,
+            };
+            if sizes.anchors_center_group(id) {
+                center_offset = before_widget + extent / 2.;
+                break;
+            }
+            before_widget += extent + inter_module_gap;
+        }
+        let mut center_start = midpoint - center_offset;
 
         // Collision avoidance with start and end groups.
         let min_gap = 8.0;

@@ -4,7 +4,7 @@
 //! `update()` returns `true` only when the formatted string changes, so a
 //! `"%H:%M"` format (no seconds) triggers redraws once per minute.
 
-use chrono::{DateTime, Local, TimeZone as _, Timelike as _};
+use chrono::{DateTime, Local, TimeZone as _, Timelike};
 use serde::Deserialize;
 
 use hyprdeck_core::{

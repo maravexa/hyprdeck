@@ -10,8 +10,8 @@ use hyprdeck_core::{
 use crate::render_utils as draw;
 
 pub const ID: &str = "time_details";
-const MODULE_IDS: [&str; 3] = ["calendar", "clock", "lunar"];
-const LABELS: [&str; 3] = ["Calendar", "Clock", "Luna"];
+const MODULE_IDS: [&str; 3] = ["clock", "calendar", "lunar"];
+const LABELS: [&str; 3] = ["Clock", "Calendar", "Luna"];
 const BG: [u8; 4] = [11, 21, 43, 235];
 const CARD: [u8; 4] = [29, 42, 66, 235];
 const TEXT: [u8; 4] = [229, 239, 255, 255];
@@ -89,7 +89,7 @@ impl PanelModule for TimeTrigger {
         };
         match (find("calendar"), find("clock"), find("lunar")) {
             (Some(calendar), Some(clock), Some(luna)) => {
-                Some(Box::new(TimeDetails::new([calendar, clock, luna])))
+                Some(Box::new(TimeDetails::new([clock, calendar, luna])))
             }
             _ => self.0.popup_content(),
         }
@@ -104,7 +104,7 @@ struct Section {
 
 struct TimeDetails {
     children: [Box<dyn PopupContent>; 3],
-    scroll: f32,
+    scroll: Cell<f32>,
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
 }
@@ -113,7 +113,7 @@ impl TimeDetails {
     fn new(children: [Box<dyn PopupContent>; 3]) -> Self {
         Self {
             children,
-            scroll: 0.,
+            scroll: Cell::new(0.),
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
         }
@@ -140,7 +140,8 @@ impl TimeDetails {
         });
         let limit = (y - GAP + MARGIN - viewport).max(0.);
         self.scroll_limit.set(limit);
-        let offset = self.scroll.min(limit);
+        let offset = self.scroll.get().min(limit);
+        self.scroll.set(offset);
         for section in &mut sections {
             section.card.y -= offset;
             section.body.y -= offset;
@@ -149,9 +150,10 @@ impl TimeDetails {
     }
 
     fn scroll_by(&mut self, dy: f32) -> PopupEventResult {
-        let old_scroll = self.scroll;
-        self.scroll = (self.scroll + dy).clamp(0., self.scroll_limit.get());
-        if (old_scroll - self.scroll).abs() > f32::EPSILON {
+        let old_scroll = self.scroll.get();
+        let next_scroll = (old_scroll + dy).clamp(0., self.scroll_limit.get());
+        self.scroll.set(next_scroll);
+        if (old_scroll - next_scroll).abs() > f32::EPSILON {
             PopupEventResult::Handled
         } else {
             PopupEventResult::Ignored
@@ -244,7 +246,7 @@ impl PopupContent for TimeDetails {
             let thumb = (viewport * viewport / (viewport + limit))
                 .max(10.)
                 .min(viewport);
-            let y = (viewport - thumb) * (self.scroll / limit).clamp(0., 1.);
+            let y = (viewport - thumb) * (self.scroll.get() / limit).clamp(0., 1.);
             draw::fill_rounded_rect(
                 &mut list,
                 Rect::new(bounds.width - 6., y, 3., thumb),

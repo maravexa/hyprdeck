@@ -17,7 +17,7 @@ use crate::render_utils;
 // ── Config ─────────────────────────────────────────────────────────────────────
 
 /// Calendar system used for date display.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarSystem {
     #[default]
@@ -51,6 +51,7 @@ fn default_first_day() -> String {
 /// Runtime state for the calendar / date display module.
 pub struct CalendarModule {
     config: CalendarConfig,
+    fill_popup_width: bool,
     /// Cached display string; explicit time-bearing formats can change within a day.
     display_text: String,
     /// Date at which `display_text` was last computed.
@@ -61,6 +62,7 @@ impl CalendarModule {
     pub fn new(config: CalendarConfig) -> Self {
         CalendarModule {
             config,
+            fill_popup_width: false,
             display_text: String::new(),
             last_date: None,
         }
@@ -72,9 +74,11 @@ impl CalendarModule {
             .as_ref()
             .is_none_or(|format| format.trim().is_empty())
         {
-            config.date_format = Some("%Y-%m-%d %H:%M".to_owned());
+            config.date_format = Some("%Y-%m-%d".to_owned());
         }
-        Self::new(config)
+        let mut module = Self::new(config);
+        module.fill_popup_width = true;
+        module
     }
 
     fn panel_font(theme: &ThemeContext) -> (&str, f32) {
@@ -215,7 +219,9 @@ impl PanelModule for CalendarModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        Some(Box::new(CalendarPopup::new(&self.config.system)))
+        let mut popup = CalendarPopup::new(&self.config.system);
+        popup.fill_width = self.fill_popup_width;
+        Some(Box::new(popup))
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -446,17 +452,23 @@ fn gregorian_to_discordian_season(date: NaiveDate) -> (usize, u32) {
 pub struct CalendarPopup {
     config: TableConfig,
     rows: Vec<Vec<TableCell>>,
+    fill_width: bool,
+    system: CalendarSystem,
+    date: NaiveDate,
 }
 
 impl CalendarPopup {
     pub fn new(system: &CalendarSystem) -> Self {
-        let now = Local::now();
+        Self::for_date(system, Local::now().date_naive())
+    }
+
+    fn for_date(system: &CalendarSystem, now: NaiveDate) -> Self {
         let (config, rows) = match system {
             CalendarSystem::Gregorian => {
                 gregorian_month_table(now.year(), now.month(), Some(now.day()))
             }
             CalendarSystem::Discordian => {
-                let date = now.date_naive();
+                let date = now;
                 let (season_idx, season_day) = gregorian_to_discordian_season(date);
                 discordian_season_table(now.year(), season_idx, Some(season_day))
             }
@@ -464,14 +476,21 @@ impl CalendarPopup {
                 gregorian_month_table(now.year(), now.month(), Some(now.day()))
             }
         };
-        Self { config, rows }
+        Self {
+            config,
+            rows,
+            fill_width: false,
+            system: system.clone(),
+            date: now,
+        }
     }
 }
 
 impl PopupContent for CalendarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
         let table_size = compute_table_size(&self.config, self.rows.len());
-        Size::new(table_size.width + 24.0, table_size.height + 24.0)
+        let padding = if self.fill_width { 12.0 } else { 24.0 };
+        Size::new(table_size.width + padding, table_size.height + padding)
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
@@ -489,10 +508,18 @@ impl PopupContent for CalendarPopup {
         let fg = theme.colors.foreground;
         let header_color = [fg[0], fg[1], fg[2], (fg[3] as f32 * 0.5) as u8];
 
+        let mut config = self.config.clone();
+        if self.fill_width {
+            // Equal columns span the card, with a small inset at either edge.
+            config.cell_width = (bounds.width - 12.).max(0.) / config.columns as f32;
+            let scale = (config.cell_width / 26.).clamp(0.5, 1.);
+            config.cell_font_size *= scale;
+            config.header_font_size *= scale;
+        }
         draw_table(
             canvas,
             bounds,
-            &self.config,
+            &config,
             &self.rows,
             theme.colors.foreground,
             theme.colors.background,
@@ -510,7 +537,14 @@ impl PopupContent for CalendarPopup {
     }
 
     fn update(&mut self) -> bool {
-        false
+        let today = Local::now().date_naive();
+        if today == self.date {
+            return false;
+        }
+        let mut next = Self::for_date(&self.system, today);
+        next.fill_width = self.fill_width;
+        *self = next;
+        true
     }
 }
 
@@ -523,10 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn time_details_date_uses_local_minutes_and_preserves_overrides() {
+    fn time_details_date_rolls_over_at_midnight_and_preserves_overrides() {
         use chrono::TimeZone as _;
         let first = Local
-            .with_ymd_and_hms(2026, 12, 8, 16, 43, 0)
+            .with_ymd_and_hms(2026, 12, 8, 23, 59, 0)
             .single()
             .unwrap();
         let next = first + chrono::Duration::minutes(1);
@@ -538,10 +572,10 @@ mod tests {
         };
         let mut module = CalendarModule::new_time_details(CalendarConfig::default());
         assert!(module.update(&task(first)));
-        assert_eq!(module.display_text, "2026-12-08 16:43");
+        assert_eq!(module.display_text, "2026-12-08");
         assert!(!module.update(&task(first + chrono::Duration::seconds(1))));
         assert!(module.update(&task(next)));
-        assert_eq!(module.display_text, "2026-12-08 16:44");
+        assert_eq!(module.display_text, "2026-12-09");
         let explicit = CalendarConfig {
             date_format: Some("%d.%m.%Y".into()),
             ..Default::default()

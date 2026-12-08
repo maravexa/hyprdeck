@@ -4,12 +4,12 @@
 //! `update()` returns `true` only when the formatted string changes, so a
 //! `"%H:%M"` format (no seconds) triggers redraws once per minute.
 
-use chrono::TimeZone as _;
+use chrono::{DateTime, Local, TimeZone as _, Timelike as _};
 use serde::Deserialize;
 
 use hyprdeck_core::{
     ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, PanelModule, Pixmap,
-    PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
+    Point, PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
 };
 
 use crate::render_utils;
@@ -133,7 +133,7 @@ impl PanelModule for ClockModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        Some(Box::new(ClockPopup))
+        Some(Box::new(ClockPopup::new(self.foreground_override)))
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -165,14 +165,86 @@ impl PanelModule for ClockModule {
 
 // ── Clock popup ───────────────────────────────────────────────────────────────
 
-/// Popup content for the clock module — shows HH:MM:SS with timezone.
-///
-/// `update()` returns `true` every tick so the seconds counter stays live.
-pub struct ClockPopup;
+/// The Clock card shares one time sample between its digital and analog faces.
+pub struct ClockPopup {
+    now: DateTime<Local>,
+    dial_accent: Option<[u8; 4]>,
+}
+
+impl ClockPopup {
+    fn new(dial_accent: Option<[u8; 4]>) -> Self {
+        Self {
+            now: Local::now(),
+            dial_accent,
+        }
+    }
+}
+
+fn on_dial(center: Point, length: f32, revolutions: f32) -> Point {
+    let (x, y) = (revolutions * std::f32::consts::TAU).sin_cos();
+    Point::new(center.x + length * x, center.y - length * y)
+}
+
+fn hands(time: impl Timelike) -> [f32; 3] {
+    let seconds = time.second() as f32 / 60.;
+    let minutes = (time.minute() as f32 + seconds) / 60.;
+    let hours = ((time.hour() % 12) as f32 + minutes) / 12.;
+    [hours, minutes, seconds]
+}
+
+fn draw_dial(
+    canvas: &mut Pixmap,
+    center: Point,
+    radius: f32,
+    accent: [u8; 4],
+    time: impl Timelike,
+) {
+    use render_utils::{dim_color, draw_line, fill_circle};
+    fill_circle(canvas, center, radius, dim_color(accent, 0.7));
+    fill_circle(canvas, center, (radius - 1.1).max(0.), [16, 29, 48, 255]);
+
+    for mark in 0..60 {
+        let (inner, color, width) = match mark {
+            v if v % 15 == 0 => (0.75, accent, 2.),
+            v if v % 5 == 0 => (0.80, dim_color(accent, 0.75), 1.3),
+            _ => (0.89, dim_color(accent, 0.38), 0.8),
+        };
+        let angle = mark as f32 / 60.;
+        draw_line(
+            canvas,
+            on_dial(center, radius * inner, angle),
+            on_dial(center, radius * 0.94, angle),
+            color,
+            width,
+        );
+    }
+    let [hour, minute, second] = hands(time);
+    for (angle, length, width, color) in [
+        (hour, 0.49, 3.2, [231, 240, 255, 255]),
+        (minute, 0.69, 2.3, accent),
+        (second, 0.79, 1., dim_color(accent, 0.75)),
+    ] {
+        draw_line(
+            canvas,
+            center,
+            on_dial(center, radius * length, angle),
+            color,
+            width,
+        );
+    }
+    fill_circle(canvas, center, 3.3, accent);
+}
 
 impl PopupContent for ClockPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
-        Size::new(240.0, 80.0)
+        Size::new(
+            240.,
+            if self.dial_accent.is_some() {
+                108.
+            } else {
+                80.
+            },
+        )
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
@@ -181,30 +253,39 @@ impl PopupContent for ClockPopup {
             .bold_family
             .as_deref()
             .unwrap_or(&theme.fonts.family);
-        let now = chrono::Local::now();
-
-        // Large HH:MM:SS
-        let time_str = now.format("%H:%M:%S").to_string();
-        let time_rect = Rect::new(bounds.x, bounds.y, bounds.width, 46.0);
+        let digits = self.now.format("%H:%M:%S").to_string();
+        let timezone = self.now.format("%Z (UTC%:z)").to_string();
+        let accent = self.dial_accent.unwrap_or(theme.colors.foreground);
+        let mut text = bounds;
+        if let Some(color) = self.dial_accent {
+            // Align the faces in two columns, with the dial sized down first.
+            let radius = (bounds.width * 0.14).min(bounds.height * 0.45);
+            if radius >= 15. {
+                let center = Point::new(bounds.x + 10. + radius, bounds.y + bounds.height / 2.);
+                draw_dial(canvas, center, radius, color, self.now);
+                text.x += 20. + 2. * radius;
+                text.width -= 24. + 2. * radius;
+            }
+        }
+        let text_mid = bounds.y + bounds.height / 2.;
+        let digit_size = fit_text(&digits, bold, 30., text.width - 6.);
         render_utils::draw_text_centered(
             canvas,
-            &time_str,
-            time_rect,
+            &digits,
+            Rect::new(text.x, text_mid - 35., text.width, 43.),
             bold,
-            30.0,
-            theme.colors.foreground,
+            digit_size,
+            accent,
         );
-
-        // Timezone label (dimmed)
-        let tz_str = now.format("%Z (UTC%:z)").to_string();
-        let dim = [
-            theme.colors.foreground[0],
-            theme.colors.foreground[1],
-            theme.colors.foreground[2],
-            (theme.colors.foreground[3] as f32 * 0.6) as u8,
-        ];
-        let tz_rect = Rect::new(bounds.x, bounds.y + 50.0, bounds.width, 24.0);
-        render_utils::draw_text_centered(canvas, &tz_str, tz_rect, &theme.fonts.family, 12.0, dim);
+        let timezone_size = fit_text(&timezone, &theme.fonts.family, 12., text.width - 6.);
+        render_utils::draw_text_centered(
+            canvas,
+            &timezone,
+            Rect::new(text.x, text_mid + 10., text.width, 24.),
+            &theme.fonts.family,
+            timezone_size,
+            render_utils::dim_color(theme.colors.foreground, 0.7),
+        );
     }
 
     fn handle_event(&mut self, _event: &InputEvent, _bounds: Rect) -> PopupEventResult {
@@ -212,8 +293,18 @@ impl PopupContent for ClockPopup {
     }
 
     fn update(&mut self) -> bool {
-        true // always redraw so the seconds counter ticks
+        let now = Local::now();
+        if now.timestamp() == self.now.timestamp() {
+            return false;
+        }
+        self.now = now;
+        true
     }
+}
+
+fn fit_text(text: &str, font: &str, size: f32, available_width: f32) -> f32 {
+    let measured = render_utils::measure_text_line(text, font, size).max(1.);
+    size * (available_width / measured).clamp(0.2, 1.)
 }
 
 #[cfg(test)]
@@ -250,6 +341,16 @@ mod tests {
             verbose_text_padding: 4.0,
             module_styles: ResolvedModuleStyles::default(),
         }
+    }
+
+    #[test]
+    fn analog_hands_match_wall_clock_and_turn_clockwise() {
+        let [hour, minute, second] = hands(chrono::NaiveTime::from_hms_opt(21, 30, 15).unwrap());
+        assert!((hour - 9.504166 / 12.).abs() < 1e-6);
+        assert!((minute - 0.5041667).abs() < 1e-6);
+        assert_eq!(second, 0.25);
+        let right = on_dial(Point::new(10., 10.), 5., second);
+        assert!((right.x - 15.).abs() < 1e-6 && (right.y - 10.).abs() < 1e-6);
     }
 
     #[test]

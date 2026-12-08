@@ -68,6 +68,28 @@ pub fn fill_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: 
     pixmap.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
 }
 
+/// Stroke a rounded rectangle wholly inside its supplied bounds.
+pub fn stroke_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32, width: f32) {
+    let half = width / 2.;
+    let inset = rect.inset(half, half, half, half);
+    let Some(path) = rounded_rect_path(&inset, (radius - half).max(0.)) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+    paint.anti_alias = true;
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &Stroke {
+            width,
+            ..Stroke::default()
+        },
+        raster_transform(),
+        None,
+    );
+}
+
 /// Fill a rounded rectangle with an additional opacity multiplier.
 pub fn fill_rounded_rect_alpha(
     pixmap: &mut Pixmap,

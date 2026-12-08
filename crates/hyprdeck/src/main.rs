@@ -217,6 +217,13 @@ fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
         .clamp(edge, (extent as f32 - popup_extent as f32 - edge).max(edge))
 }
 
+fn uses_sidebar(module_id: &str) -> bool {
+    matches!(
+        module_id,
+        hyprdeck_modules::notification_drawer::ID | "quick_controls"
+    )
+}
+
 impl AppState {
     fn stop_visible_handoff(&mut self) {
         if let Some(mut overlay) = self.visible_handoff.take() {
@@ -546,9 +553,7 @@ impl AppState {
                 ),
             };
             let w = (size.width.ceil() as u32).clamp(1, max_width);
-            let h = if module_id == hyprdeck_modules::notification_drawer::ID
-                && panel.edge == Edge::Top
-            {
+            let h = if uses_sidebar(module_id) && panel.edge == Edge::Top {
                 let bottom = output
                     .panels
                     .iter()
@@ -577,8 +582,7 @@ impl AppState {
 
         let wl_output = self.wl_outputs.get(output_name).cloned();
 
-        let history_drawer =
-            module_id == hyprdeck_modules::notification_drawer::ID && edge == Edge::Top;
+        let sidebar = uses_sidebar(module_id) && edge == Edge::Top;
         let scale = wl_output
             .as_ref()
             .and_then(|out| self.output_state.info(out))
@@ -610,7 +614,7 @@ impl AppState {
         // with the popup's cross-axis centre aligned on the triggering module.
         // Clamp to keep the popup fully on-screen (4px margin from output edge).
         match edge {
-            Edge::Top if history_drawer => {
+            Edge::Top if sidebar => {
                 layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
                 layer.set_margin(panel_h as i32, 0, 0, 0);
             }
@@ -712,14 +716,11 @@ impl AppState {
                 module_id,
                 module_bounds,
             } => {
-                if module_id == hyprdeck_modules::notification_drawer::ID {
-                    for (name, output) in &mut self.app.outputs {
-                        for (index, panel) in output.panels.iter_mut().enumerate() {
-                            if (name != output_name || index != panel_idx)
-                                && panel.popup.active_module.as_deref() == Some(module_id.as_str())
-                            {
-                                panel.popup.close();
-                            }
+                self.popup_close.cancel(output_name, panel_idx);
+                for (name, output) in &mut self.app.outputs {
+                    for (index, panel) in output.panels.iter_mut().enumerate() {
+                        if name != output_name || index != panel_idx {
+                            panel.popup.close();
                         }
                     }
                 }
@@ -732,6 +733,7 @@ impl AppState {
                 );
             }
             InputResult::ClosePopup => {
+                self.popup_close.cancel(output_name, panel_idx);
                 // PopupState::close() already dropped the LayerSurface.
                 // The connection flush in the main loop will send the destroy.
                 debug!("Popup closed for panel {} on '{}'", panel_idx, output_name);
@@ -1105,8 +1107,7 @@ impl KeyboardHandler for AppState {
                     .outputs
                     .get_mut(&output_name)
                     .and_then(|out| out.panels.get_mut(panel_idx))
-                && panel.popup.active_module.as_deref()
-                    == Some(hyprdeck_modules::notification_drawer::ID)
+                && panel.popup.is_open()
             {
                 panel.popup.close();
                 return;
@@ -1183,8 +1184,7 @@ impl PointerHandler for AppState {
                             .get(&output_name)
                             .and_then(|out| out.panels.get(panel_idx))
                             .is_some_and(|p| {
-                                p.popup.active_module.as_deref()
-                                    == Some(hyprdeck_modules::notification_drawer::ID)
+                                p.popup.active_module.as_deref().is_some_and(uses_sidebar)
                             })
                         {
                             let input = InputEvent::MouseMove {
@@ -1223,16 +1223,19 @@ impl PointerHandler for AppState {
                             .and_then(|p| p.popup.content.as_ref())
                             .map(|c| c.is_dragging())
                             .unwrap_or(false);
-                        let history_drawer = self
+                        let sidebar = self
                             .app
                             .outputs
                             .get(&output_name)
                             .and_then(|out| out.panels.get(panel_idx))
                             .is_some_and(|panel| {
-                                panel.popup.active_module.as_deref()
-                                    == Some(hyprdeck_modules::notification_drawer::ID)
+                                panel
+                                    .popup
+                                    .active_module
+                                    .as_deref()
+                                    .is_some_and(uses_sidebar)
                             });
-                        if !is_dragging && !history_drawer {
+                        if !is_dragging && !sidebar {
                             self.popup_close
                                 .schedule(&output_name, panel_idx, Instant::now());
                         }

@@ -356,35 +356,31 @@ impl Panel {
                             .find(|m| m.id() == module_id.as_str())
                             .map(|m| m.has_popup())
                             .unwrap_or(false);
+                        if self.popup.active_module.as_deref() == Some(module_id.as_str()) {
+                            // Toggling off must not ask the module to re-create content.
+                            self.popup.close();
+                            self.dirty = true;
+                            return InputResult::ClosePopup;
+                        }
                         if has_popup {
-                            // Record whether this module's popup was already open
-                            // so we can distinguish open vs close after the toggle.
-                            let was_open =
-                                self.popup.active_module.as_deref() == Some(module_id.as_str());
-                            let content = self
+                            let Some(content) = self
                                 .modules
                                 .iter()
                                 .find(|m| m.id() == module_id.as_str())
-                                .and_then(|m| m.popup_content());
-                            let Some(content) = content else {
+                                .and_then(|m| m.popup_content())
+                            else {
                                 tracing::warn!(
                                     "Module '{}' advertises a popup but returned no content",
                                     module_id
                                 );
                                 return InputResult::None;
                             };
-                            self.popup.toggle(module_id, || content);
+                            self.popup.open(module_id.clone(), content);
                             self.dirty = true;
-                            if was_open {
-                                // Toggle closed the popup.
-                                return InputResult::ClosePopup;
-                            } else {
-                                // Toggle opened (or switched to) a new popup.
-                                return InputResult::OpenPopup {
-                                    module_id: module_id.clone(),
-                                    module_bounds: *bounds,
-                                };
-                            }
+                            return InputResult::OpenPopup {
+                                module_id: module_id.clone(),
+                                module_bounds: *bounds,
+                            };
                         }
                     }
 
@@ -1375,6 +1371,20 @@ mod tests {
         ));
         assert_eq!(panel.popup.active_module.as_deref(), Some("popup"));
         assert!(panel.popup.content.is_some());
+
+        // No pointer movement, module regeneration, or timeout is required.
+        // The second press closes the original popup even if its module
+        // has stopped producing fresh content.
+        panel.modules.clear();
+        assert!(matches!(
+            panel.handle_input(InputEvent::MousePress {
+                x,
+                y,
+                button: MouseButton::Left
+            }),
+            InputResult::ClosePopup
+        ));
+        assert!(!panel.popup.is_open());
     }
 
     #[test]

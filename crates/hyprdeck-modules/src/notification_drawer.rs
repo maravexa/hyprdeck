@@ -22,7 +22,7 @@ const MUTED: [u8; 4] = [156, 176, 205, 255];
 const CYAN: [u8; 4] = [106, 222, 250, 255];
 const DISMISS_INK: [u8; 4] = [255, 164, 169, 255];
 const DISMISS_BUTTON: [u8; 4] = [120, 36, 52, 255];
-const CLEAR_PREVIEW_CARD: [u8; 4] = [95, 32, 50, 248];
+const CLEAR_PREVIEW_BORDER: [u8; 4] = [246, 92, 104, 255];
 const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
 
 #[derive(Default)]
@@ -254,27 +254,9 @@ impl Drawer {
         } else {
             CYAN
         };
-        draw::fill_rounded_rect(
-            canvas,
-            r,
-            if self.clear_hover {
-                CLEAR_PREVIEW_CARD
-            } else {
-                [29, 42, 66, 225]
-            },
-            8.,
-        );
+        draw::fill_rounded_rect(canvas, r, [29, 42, 66, 225], 8.);
         let icon_r = Rect::new(r.x, r.y, CARD_HEIGHT, CARD_HEIGHT);
-        draw::fill_rounded_rect(
-            canvas,
-            icon_r,
-            if self.clear_hover {
-                [71, 25, 39, 255]
-            } else {
-                [18, 29, 50, 250]
-            },
-            8.,
-        );
+        draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 8.);
         if card.agent_reload {
             draw::fill_rounded_rect(
                 canvas,
@@ -407,6 +389,9 @@ impl Drawer {
                 MUTED,
             );
         }
+        if self.clear_hover {
+            draw::stroke_rounded_rect(canvas, r, CLEAR_PREVIEW_BORDER, 8., 2.);
+        }
     }
 }
 
@@ -435,10 +420,10 @@ impl PopupContent for Drawer {
         draw::draw_text(
             canvas,
             &self.cards.len().to_string(),
-            Rect::new(count_x, 8., 44., 36.),
+            Rect::new(count_x, 8., 52., 36.),
             font,
-            15.,
-            MUTED,
+            22.,
+            CYAN,
         );
         let clear = Self::clear_button(bounds);
         if self.clear_hover && !self.cards.is_empty() {

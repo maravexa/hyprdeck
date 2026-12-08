@@ -854,7 +854,11 @@ impl AppState {
                 ) {
                     panel.popup.close();
                     tokio::spawn(async move {
-                        notifications::open_notification(&connection, &hypr_socket, target).await;
+                        if !notifications::open_notification(&connection, &hypr_socket, target)
+                            .await
+                        {
+                            debug!("notification no longer had an available Open target");
+                        }
                     });
                 }
             }
@@ -2032,6 +2036,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 if let Some(command) = command
                     && app_state.process_notification(command) {
                         let state = hypr_state.read().await;
+                        app_state.app.tick_modules(chrono::Local::now(), &state);
                         app_state.sync_notification_surfaces(&state, &qh, true);
                     }
             }
@@ -2069,6 +2074,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             let state = hypr_state.read().await;
                             let topology_changed =
                                 app_state.reconcile_output_topology(&state, &qh);
+                            app_state.notification_history.reconcile_open_windows(&state.windows);
                             app_state.app.tick_modules(now, &state);
                             app_state.sync_notification_surfaces(
                                 &state,
@@ -2100,6 +2106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let now = chrono::Local::now();
                 let state = hypr_state.read().await;
                 let topology_changed = app_state.reconcile_output_topology(&state, &qh);
+                app_state.notification_history.reconcile_open_windows(&state.windows);
                 app_state.app.tick_modules(now, &state);
                 if app_state.expire_notifications() || topology_changed {
                     app_state.sync_notification_surfaces(&state, &qh, true);

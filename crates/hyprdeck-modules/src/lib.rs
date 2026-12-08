@@ -311,3 +311,75 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod popup_density_regression {
+    use super::*;
+    use hyprdeck_core::{Pixmap, PopupState, Rect, ThemeContext};
+    fn test_theme() -> ThemeContext {
+        use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+        ThemeContext {
+            colors: ColorPalette {
+                background: [30, 30, 30, 230],
+                foreground: [255, 255, 255, 255],
+                accent: [80, 160, 255, 255],
+                urgent: [255, 80, 80, 255],
+                separator: [128, 128, 128, 128],
+            },
+            fonts: FontConfig {
+                family: "sans-serif".into(),
+                size: 13.0,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.0,
+            opacity: 1.0,
+            icon_slot_size: 24.0,
+            icon_padding: 2.0,
+            verbose_text_padding: 4.0,
+            module_styles: ResolvedModuleStyles::default(),
+        }
+    }
+
+    #[test]
+    fn builtins_rasterize_at_native_output_density_without_changing_logical_size() {
+        let theme = test_theme();
+        for id in ["calendar", "clock", "power", "sound", "network", "lunar"] {
+            let module = create_module(id, toml::Value::Table(Default::default())).unwrap();
+            let mut popup = PopupState::new();
+            popup.open(id.to_owned(), module.popup_content().unwrap());
+            let size = popup.content.as_ref().unwrap().desired_size(&theme);
+            let bounds = Rect::new(0., 0., size.width, size.height);
+            for scale in [1, 2] {
+                popup.set_buffer_scale(scale);
+                popup.dirty = true;
+                let mut pixels = Pixmap::new(
+                    size.width.ceil() as u32 * scale as u32,
+                    size.height.ceil() as u32 * scale as u32,
+                )
+                .unwrap();
+                popup.render(&mut pixels, &theme, bounds);
+                // Nearest-neighbor enlargement cannot make an edge vary within a zoom block.
+                let side = 2 * scale as usize;
+                let w = pixels.width() as usize;
+                let detail = pixels
+                    .pixels()
+                    .chunks_exact(w)
+                    .filter(|row| {
+                        row.chunks_exact(side)
+                            .any(|px| px[1..].iter().any(|v| v != &px[0]))
+                    })
+                    .count();
+                assert!(
+                    detail >= 3,
+                    "{id} scale {scale}: only {detail} rows contain native detail"
+                );
+                assert_eq!(
+                    popup.content.as_ref().unwrap().desired_size(&theme).width,
+                    size.width
+                );
+            }
+        }
+    }
+}

@@ -202,6 +202,13 @@ fn pack_modifiers(m: &Modifiers) -> u32 {
     bits
 }
 
+/// Layer margins are output-local; monitor desktop origins must never be added.
+fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
+    let edge = 4.0;
+    (center - popup_extent as f32 * 0.5)
+        .clamp(edge, (extent as f32 - popup_extent as f32 - edge).max(edge))
+}
+
 impl AppState {
     fn stop_visible_handoff(&mut self) {
         if let Some(mut overlay) = self.visible_handoff.take() {
@@ -492,6 +499,11 @@ impl AppState {
 
         let wl_output = self.wl_outputs.get(output_name).cloned();
 
+        let scale = wl_output
+            .as_ref()
+            .and_then(|out| self.output_state.info(out))
+            .map_or(1, |info| info.scale_factor.max(1));
+
         // ── Create the wl_surface and layer surface ───────────────────────────
         let surface = self.compositor_state.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -517,16 +529,12 @@ impl AppState {
         // Anchor and margin place the popup flush against the panel surface,
         // with the popup's cross-axis centre aligned on the triggering module.
         // Clamp to keep the popup fully on-screen (4px margin from output edge).
-        const EDGE_MARGIN: f32 = 4.0;
         match edge {
             Edge::Top => {
                 layer.set_anchor(Anchor::TOP | Anchor::LEFT);
 
                 let module_center_x = module_bounds.x + module_bounds.width / 2.0;
-                let mut popup_left = module_center_x - width as f32 / 2.0;
-                let min_left = EDGE_MARGIN;
-                let max_left = (output_w as f32) - width as f32 - EDGE_MARGIN;
-                popup_left = popup_left.clamp(min_left, max_left.max(min_left));
+                let popup_left = popup_axis_offset(module_center_x, output_w, width);
 
                 let margin_top = panel_h as i32;
                 let margin_left = popup_left as i32;
@@ -540,10 +548,7 @@ impl AppState {
                 layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
 
                 let module_center_x = module_bounds.x + module_bounds.width / 2.0;
-                let mut popup_left = module_center_x - width as f32 / 2.0;
-                let min_left = EDGE_MARGIN;
-                let max_left = (output_w as f32) - width as f32 - EDGE_MARGIN;
-                popup_left = popup_left.clamp(min_left, max_left.max(min_left));
+                let popup_left = popup_axis_offset(module_center_x, output_w, width);
 
                 let margin_bottom = panel_h as i32;
                 let margin_left = popup_left as i32;
@@ -557,10 +562,7 @@ impl AppState {
                 layer.set_anchor(Anchor::LEFT | Anchor::TOP);
 
                 let module_center_y = module_bounds.y + module_bounds.height / 2.0;
-                let mut popup_top = module_center_y - height as f32 / 2.0;
-                let min_top = EDGE_MARGIN;
-                let max_top = (output_h as f32) - height as f32 - EDGE_MARGIN;
-                popup_top = popup_top.clamp(min_top, max_top.max(min_top));
+                let popup_top = popup_axis_offset(module_center_y, output_h, height);
 
                 let margin_left = panel_w as i32;
                 let margin_top = popup_top as i32;
@@ -574,10 +576,7 @@ impl AppState {
                 layer.set_anchor(Anchor::RIGHT | Anchor::TOP);
 
                 let module_center_y = module_bounds.y + module_bounds.height / 2.0;
-                let mut popup_top = module_center_y - height as f32 / 2.0;
-                let min_top = EDGE_MARGIN;
-                let max_top = (output_h as f32) - height as f32 - EDGE_MARGIN;
-                popup_top = popup_top.clamp(min_top, max_top.max(min_top));
+                let popup_top = popup_axis_offset(module_center_y, output_h, height);
 
                 let margin_right = panel_w as i32;
                 let margin_top = popup_top as i32;
@@ -608,6 +607,7 @@ impl AppState {
 
         // ── Hand ownership to the panel's PopupState ──────────────────────────
         let output = self.app.outputs.get_mut(output_name).unwrap();
+        output.panels[panel_idx].popup.set_buffer_scale(scale);
         output.panels[panel_idx].attach_popup_surface(layer, pool, width, height);
     }
 
@@ -1255,9 +1255,16 @@ impl CompositorHandler for AppState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _new_factor: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if let Some((output, idx)) = self.find_popup_owner(surface)
+            && let Some(output) = self.app.outputs.get_mut(&output)
+        {
+            let panel = &mut output.panels[idx];
+            panel.popup.set_buffer_scale(new_factor);
+            panel.popup.frame(&panel.theme_ctx);
+        }
     }
 
     fn transform_changed(
@@ -1496,19 +1503,7 @@ impl LayerShellHandler for AppState {
                 let pw = panel.popup.width;
                 let ph = panel.popup.height;
                 if w != pw || h != ph {
-                    panel.popup.width = w;
-                    panel.popup.height = h;
-                    if let Some(canvas) = &mut panel.popup.canvas {
-                        canvas.resize(w, h);
-                    }
-                    if let Some(pool) = &mut panel.popup.pool {
-                        let needed = (w * h * 4) as usize;
-                        if needed > pool.len()
-                            && let Err(e) = pool.resize(needed)
-                        {
-                            error!("Failed to resize popup shm pool: {}", e);
-                        }
-                    }
+                    panel.popup.resize_logical(w, h);
                 }
             }
 
@@ -2035,6 +2030,17 @@ mod tests {
             ..Modifiers::default()
         };
         assert_eq!(pack_modifiers(&m), 0);
+    }
+
+    #[test]
+    fn popup_placement_is_logical_and_output_local() {
+        for origin in [0., 1920.] {
+            let desktop_center = origin + 1890.;
+            let local = popup_axis_offset(desktop_center - origin, 1920, 640);
+            assert_eq!(local, 1276.);
+            assert_eq!(origin + local + 640., origin + 1920. - 4.);
+            assert_eq!(popup_axis_offset(2., 1920, 640), 4.);
+        }
     }
 
     #[test]

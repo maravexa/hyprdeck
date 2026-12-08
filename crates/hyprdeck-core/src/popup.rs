@@ -13,7 +13,7 @@
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
 use smithay_client_toolkit::shm::slot::SlotPool;
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, Transform};
 use wayland_client::Proxy;
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_shm;
@@ -69,8 +69,37 @@ pub trait PopupContent: Send {
 /// Default visual and interaction scale for module popups.
 pub const DEFAULT_POPUP_SCALE: f32 = 2.0;
 
-/// Raster-scale a popup as one unit while translating pointer coordinates back
-/// into the module's original logical coordinate space.
+// The existing Pixmap rendering contract uses shared drawing primitives. Keep
+// their transform scoped to this draw call (including unwinding), not to an output
+// or global setting: panel rendering on the same thread remains at its own scale.
+thread_local! { static DRAW_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) }; }
+
+pub fn raster_scale() -> f32 {
+    DRAW_SCALE.get()
+}
+
+pub fn raster_transform() -> Transform {
+    Transform::from_scale(raster_scale(), raster_scale())
+}
+
+pub fn raster_rect(r: Rect) -> Rect {
+    let k = raster_scale();
+    Rect::new(r.x * k, r.y * k, r.width * k, r.height * k)
+}
+
+fn with_scale<T>(k: f32, draw: impl FnOnce() -> T) -> T {
+    struct Restore(f32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DRAW_SCALE.set(self.0);
+        }
+    }
+    let _guard = Restore(DRAW_SCALE.replace(raster_scale() * k));
+    draw()
+}
+
+/// Presentation zoom changes logical layout and input; output density changes
+/// raster density only. No intermediate bitmap is enlarged.
 struct ScaledPopupContent {
     inner: Box<dyn PopupContent>,
     scale: f32,
@@ -126,24 +155,7 @@ impl PopupContent for ScaledPopupContent {
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let logical = self.logical_bounds(bounds);
-        let width = logical.width.ceil().max(1.0) as u32;
-        let height = logical.height.ceil().max(1.0) as u32;
-        let Some(mut source) = Pixmap::new(width, height) else {
-            return;
-        };
-        self.inner.render(
-            &mut source,
-            theme,
-            Rect::new(0.0, 0.0, width as f32, height as f32),
-        );
-        canvas.draw_pixmap(
-            bounds.x as i32,
-            bounds.y as i32,
-            source.as_ref(),
-            &PixmapPaint::default(),
-            Transform::from_scale(self.scale, self.scale),
-            None,
-        );
+        with_scale(self.scale, || self.inner.render(canvas, theme, logical));
     }
 
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
@@ -197,6 +209,7 @@ pub struct PopupState {
     pub width: u32,
     /// Popup surface height in pixels (set by `attach_surface`).
     pub height: u32,
+    buffer_scale: u32,
 }
 
 impl PopupState {
@@ -212,6 +225,7 @@ impl PopupState {
             canvas: None,
             width: 0,
             height: 0,
+            buffer_scale: 1,
         }
     }
 
@@ -228,6 +242,7 @@ impl PopupState {
         self.configured = false;
         self.width = 0;
         self.height = 0;
+        self.buffer_scale = 1;
     }
 
     /// Open a popup for `module_id`, closing any existing popup first.
@@ -267,10 +282,31 @@ impl PopupState {
         }
         self.layer_surface = Some(layer_surface);
         self.pool = Some(pool);
-        self.canvas = Some(Canvas::new(width, height));
+        self.canvas = Some(Canvas::new(
+            width * self.buffer_scale,
+            height * self.buffer_scale,
+        ));
         self.width = width;
         self.height = height;
         self.dirty = true;
+    }
+
+    /// All public dimensions and pointer coordinates stay surface-local logical pixels.
+    pub fn resize_logical(&mut self, w: u32, h: u32) {
+        self.width = w;
+        self.height = h;
+        if let Some(canvas) = &mut self.canvas {
+            canvas.resize(w * self.buffer_scale, h * self.buffer_scale);
+        }
+        self.dirty = true;
+    }
+
+    pub fn set_buffer_scale(&mut self, scale: i32) {
+        let k = scale.max(1) as u32;
+        if self.buffer_scale != k {
+            self.buffer_scale = k;
+            self.resize_logical(self.width, self.height);
+        }
     }
 
     /// Returns the Wayland `ObjectId` of the popup surface, if one exists.
@@ -336,12 +372,13 @@ impl PopupState {
         if let (Some(canvas), Some(content)) = (self.canvas.as_mut(), self.content.as_ref()) {
             canvas.clear();
             let bg = theme.colors.background;
+            let k = self.buffer_scale as f32;
             canvas.fill_rounded_rect(
-                bounds,
+                Rect::new(0., 0., w as f32 * k, h as f32 * k),
                 [bg[0], bg[1], bg[2], 255],
-                theme.border_radius * DEFAULT_POPUP_SCALE,
+                theme.border_radius * DEFAULT_POPUP_SCALE * k,
             );
-            content.render(canvas.pixmap_mut(), theme, bounds);
+            with_scale(k, || content.render(canvas.pixmap_mut(), theme, bounds));
         }
 
         self.submit_buffer();
@@ -353,8 +390,8 @@ impl PopupState {
     /// Structured identically to `Panel::submit_buffer`: pool borrow ends before
     /// the layer surface is used, avoiding overlapping mutable borrows.
     fn submit_buffer(&mut self) {
-        let w = self.width;
-        let h = self.height;
+        let w = self.width * self.buffer_scale;
+        let h = self.height * self.buffer_scale;
 
         // ── Phase 1: fill SHM buffer ──────────────────────────────────────────
         let buffer = {
@@ -393,6 +430,7 @@ impl PopupState {
             return;
         };
         let wl_surface = layer_surface.wl_surface();
+        wl_surface.set_buffer_scale(self.buffer_scale as i32);
         if let Err(e) = buffer.attach_to(wl_surface) {
             tracing::error!("Failed to attach popup buffer: {:?}", e);
             return;
@@ -412,7 +450,9 @@ impl PopupState {
         }
         self.dirty = false;
         if let Some(content) = &self.content {
-            content.render(canvas, theme, bounds);
+            with_scale(self.buffer_scale as f32, || {
+                content.render(canvas, theme, bounds)
+            });
         }
     }
 
@@ -476,6 +516,41 @@ mod tests {
         fn update(&mut self) -> bool {
             self.updates += 1;
             self.updates == 1
+        }
+    }
+
+    #[test]
+    fn device_density_never_changes_input_coordinates_or_keyboard_scroll() {
+        let popup = ScaledPopupContent::new(Box::new(NullPopup), 2.);
+        for density in [1., 2.] {
+            with_scale(density, || {
+                let area = popup.logical_bounds(Rect::new(0., 0., 400., 200.));
+                assert_eq!((area.width, area.height), (200., 100.));
+                for evt in [
+                    InputEvent::MouseMove { x: 250., y: 96. },
+                    InputEvent::MousePress {
+                        x: 250.,
+                        y: 96.,
+                        button: crate::MouseButton::Left,
+                    },
+                    InputEvent::MouseRelease {
+                        x: 250.,
+                        y: 96.,
+                        button: crate::MouseButton::Left,
+                    },
+                ] {
+                    match popup.logical_event(&evt) {
+                        InputEvent::MouseMove { x, y }
+                        | InputEvent::MousePress { x, y, .. }
+                        | InputEvent::MouseRelease { x, y, .. } => assert_eq!((x, y), (125., 48.)),
+                        _ => panic!(),
+                    }
+                }
+                assert!(matches!(
+                    popup.logical_event(&InputEvent::Scroll { dx: 0., dy: 1. }),
+                    InputEvent::Scroll { dy: 1., .. }
+                ));
+            })
         }
     }
 

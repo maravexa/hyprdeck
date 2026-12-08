@@ -4,6 +4,7 @@
 //! the `PanelModule::render` signature.  Text rendering uses a thread-local
 //! `FontSystem` and `SwashCache` so each call doesn't reallocate font state.
 
+use hyprdeck_core::popup::{raster_rect, raster_scale, raster_transform};
 use std::cell::RefCell;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
@@ -47,7 +48,7 @@ pub fn fill_rect(pixmap: &mut Pixmap, rect: Rect, color: Color) {
     let mut paint = Paint::default();
     paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
     paint.anti_alias = false;
-    pixmap.fill_rect(r, &paint, Transform::identity(), None);
+    pixmap.fill_rect(r, &paint, raster_transform(), None);
 }
 
 /// Fill a rounded rectangle.  Falls back to `fill_rect` when `radius <= 0`.
@@ -62,13 +63,7 @@ pub fn fill_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: 
     let mut paint = Paint::default();
     paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
     paint.anti_alias = true;
-    pixmap.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
+    pixmap.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
 }
 
 /// Fill a rounded rectangle with an additional opacity multiplier.
@@ -96,13 +91,7 @@ pub fn fill_circle(pixmap: &mut Pixmap, center: Point, radius: f32, color: Color
     let mut paint = Paint::default();
     paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
     paint.anti_alias = true;
-    pixmap.fill_path(
-        &path,
-        &paint,
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
+    pixmap.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
 }
 
 /// Draw a moon phase circle with a terminator curve onto a `Pixmap`.
@@ -137,13 +126,7 @@ pub fn draw_moon_phase(
         let mut paint = Paint::default();
         paint.set_color_rgba8(lit_color[0], lit_color[1], lit_color[2], lit_color[3]);
         paint.anti_alias = true;
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pixmap.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
     }
 }
 
@@ -163,7 +146,7 @@ pub fn draw_line(pixmap: &mut Pixmap, from: Point, to: Point, color: Color, widt
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
-    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    pixmap.stroke_path(&path, &paint, &stroke, raster_transform(), None);
 }
 
 // ── Image drawing ─────────────────────────────────────────────────────────────
@@ -409,7 +392,7 @@ pub fn draw_power_icon(pixmap: &mut Pixmap, bounds: Rect, color: Color) {
                 line_cap: LineCap::Round,
                 ..Stroke::default()
             },
-            Transform::identity(),
+            raster_transform(),
             None,
         );
     }
@@ -455,13 +438,7 @@ pub fn draw_speaker_icon(
         let mut paint = Paint::default();
         paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
         paint.anti_alias = true;
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        pixmap.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
     }
 
     let stroke_width = (2.0 * scale).max(1.0);
@@ -524,7 +501,7 @@ fn draw_speaker_wave(
             line_cap: LineCap::Round,
             ..Stroke::default()
         },
-        Transform::identity(),
+        raster_transform(),
         None,
     );
 }
@@ -605,6 +582,8 @@ fn draw_text_impl(
     fs: &mut FontSystem,
     sc: &mut SwashCache,
 ) -> f32 {
+    let rect = raster_rect(rect);
+    let font_size = font_size * raster_scale();
     let line_height = (font_size * 1.2).ceil();
     let metrics = Metrics::new(font_size, line_height);
     let mut buf = Buffer::new(fs, metrics);
@@ -706,7 +685,7 @@ fn draw_text_impl(
             }
         }
     }
-    text_width
+    text_width / raster_scale()
 }
 
 /// Porter-Duff "over" composite on a single pixel (premultiplied destination).

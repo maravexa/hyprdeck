@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
-use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke};
 
 use crate::geometry::Rect;
 use crate::panel::Color;
@@ -263,7 +263,7 @@ fn fill_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32)
             return;
         };
         paint.anti_alias = false;
-        pixmap.fill_rect(r, &paint, Transform::identity(), None);
+        pixmap.fill_rect(r, &paint, crate::popup::raster_transform(), None);
         return;
     }
 
@@ -275,7 +275,7 @@ fn fill_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32)
         &path,
         &paint,
         FillRule::Winding,
-        Transform::identity(),
+        crate::popup::raster_transform(),
         None,
     );
 }
@@ -295,7 +295,13 @@ fn draw_line(pixmap: &mut Pixmap, x1: f32, y1: f32, x2: f32, y2: f32, color: Col
         line_cap: LineCap::Round,
         ..Stroke::default()
     };
-    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        crate::popup::raster_transform(),
+        None,
+    );
 }
 
 fn draw_text_centered(
@@ -306,6 +312,8 @@ fn draw_text_centered(
     font_size: f32,
     color: Color,
 ) {
+    let rect = crate::popup::raster_rect(rect);
+    let font_size = font_size * crate::popup::raster_scale();
     FONT_SYSTEM.with(|fs_cell| {
         SWASH_CACHE.with(|sc_cell| {
             let mut fs = fs_cell.borrow_mut();

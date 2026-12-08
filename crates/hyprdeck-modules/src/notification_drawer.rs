@@ -206,13 +206,23 @@ impl Drawer {
             16.,
             TEXT,
         );
-        for (index, line) in card.body.lines().take(2).enumerate() {
+        let (max_lines, first_line, line_height, font_size) = if card.agent_reload {
+            (3, 48., 13., 11.)
+        } else {
+            (2, 51., 16., 12.)
+        };
+        for (index, line) in card.body.lines().take(max_lines).enumerate() {
             draw::draw_text_ellipsis(
                 canvas,
                 line,
-                Rect::new(x, r.y + 51. + index as f32 * 16., w, 16.),
+                Rect::new(
+                    x,
+                    r.y + first_line + index as f32 * line_height,
+                    w,
+                    line_height,
+                ),
                 font,
-                12.,
+                font_size,
                 MUTED,
             );
         }

@@ -159,9 +159,26 @@ replacing those top-panel modules with `quick_controls`.
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
 widgets. Click any one to toggle the same right-edge drawer. Its sections are
 Clock, Calendar, Luna, and Sol, in that order. The clock pairs a cyan digital
-readout on the left with an analog dial on the right. The calendar uses the
-full card width and shows its month and year in the header. Luna and Sol show
-local elevation and rise/set times. Click either sky card to toggle details.
+readout on the left with an analog dial on the right.
+
+The calendar shows the month in the center and the year on the right.
+Click the top-bar date to open the calendar with day details. If you opened
+from the clock or Moon, click the Calendar card or a date to see the details.
+Select another date to see its holidays. In the expanded view, click the
+calendar label to switch between Gregorian and Discordian. The Discordian
+view uses five seasons and a five-day week; a cyan outline marks its holydays.
+The holiday list includes the standard nationwide
+[U.S. federal holidays](https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/)
+and the canonical [Discordian holydays](https://www.principiadiscordia.com/book/41.php).
+For the date grid headings:
+
+```toml
+[modules.calendar]
+weekday_labels = "short" # Three letters (default); "single" uses one.
+```
+
+Click a sky card to expand it and choose an alternate observer. Sol and Luna
+can display different locations without changing your configured default.
 Scroll to see lower sections on short displays. The GNOME date defaults to
-the local `YYYY-MM-DD`, with the time shown separately in the center;
-an explicit `[modules.calendar]` `date_format` still takes precedence.
+the local `YYYY-MM-DD`, with time shown separately in the center. An explicit
+`[modules.calendar]` `date_format` still takes precedence.

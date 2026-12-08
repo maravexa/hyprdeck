@@ -71,8 +71,9 @@ between differently scaled outputs does not change the logical dimensions of a d
 Luna (Moon) and Sol (Sun) share the Time Details drawer. Each uses a simple
 horizon dial and an elevation chart for the computer's local day, with rise
 and set marked in local time. Each header shows the observer location and
-signed elevation. The markers use the current Moon phase or a Sun star.
-Click anywhere on a card to toggle its bearing and visibility notes.
+signed elevation and a matching up or down triangle. The markers use the
+current Moon phase or a Sun star. Click a card to toggle its bearing,
+visibility notes, and offline observer selector.
 The bottom summarizes lunar illumination or daylight duration and solar noon. UV is not inferred
 from elevation: it requires a separate weather data source.
 
@@ -81,7 +82,9 @@ set both coordinates under `[modules.lunar]`: `latitude` (positive north)
 and `longitude` (positive east); `observer_name` is an optional label.
 Partial or invalid coordinates suppress local sky calculations rather than
 silently choosing a different city. Clock times follow the computer's time
-zone, even when the observer coordinates are elsewhere. The calculations run
+zone for custom coordinates. Built-in city choices use their local time zones
+when the system time-zone data is available. Their selection does not alter
+configuration. The calculations run
 locally without a network request and estimate rise and set for an unobstructed
 horizon. Other configured celestial bodies retain the phase-only view.
 

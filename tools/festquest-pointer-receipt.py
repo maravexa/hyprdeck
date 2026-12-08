@@ -55,8 +55,7 @@ def evaluate(observer_data, game_data, require_native_wayland=False):
     require(2 <= len(records) <= 161 and records[0]["kind"] == "boot", "expected one app boot and samples")
     launch = records[0]
     game_driver = launch.get("driver")
-    compositor_backends = {r["context"].get("xwayland") for r in observations}
-    compositor_native = compositor_backends == {False}
+    compositor_native = all(r["context"].get("xwayland") is False for r in observations)
     if require_native_wayland:
         require(game_driver == "Wayland" and compositor_native,
                 "native Wayland required in both game and Hyprland")

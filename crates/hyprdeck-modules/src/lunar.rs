@@ -242,6 +242,22 @@ impl LunarModule {
         }
     }
 
+    pub(crate) fn solar_popup_content(&self) -> Option<Box<dyn PopupContent>> {
+        let observer = Observer::from_config(&self.config);
+        let sky_body = local_sky::SkyBody::Sun;
+        let track = observer.track(sky_body, chrono::Utc::now().timestamp());
+        Some(Box::new(LunarPopup {
+            observer: Some(observer),
+            sky_body,
+            track,
+            expanded: false,
+            phase_fraction: 0.5,
+            illumination_fraction: 1.,
+            phase_name: String::new(),
+            body_name: "Sol".into(),
+        }))
+    }
+
     /// Draw the moon-phase icon into `icon_rect` according to the configured
     /// render mode.
     fn draw_phase_icon(&self, canvas: &mut Pixmap, theme: &ThemeContext, icon_rect: Rect) {
@@ -439,18 +455,24 @@ impl PanelModule for LunarModule {
         } else {
             None
         };
+        let sky_body = local_sky::SkyBody::Moon;
         let track = observer
             .as_ref()
-            .and_then(|o| o.track(chrono::Utc::now().timestamp()));
+            .and_then(|o| o.track(sky_body, chrono::Utc::now().timestamp()));
         Some(Box::new(LunarPopup {
             expanded: false,
             observer,
+            sky_body,
             track,
             phase_fraction,
             body_name: self.config.body.clone(),
             illumination_fraction,
             phase_name: phase_name_for_angle(phase_fraction).label().to_owned(),
         }))
+    }
+
+    fn supplementary_popup_content(&self, id: &str) -> Option<Box<dyn PopupContent>> {
+        (id == "sol").then(|| self.solar_popup_content()).flatten()
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -521,6 +543,7 @@ impl PanelModule for LunarModule {
 
 /// Popup content for the lunar module — shows canvas-drawn moon, body name, and illumination.
 pub struct LunarPopup {
+    sky_body: local_sky::SkyBody,
     expanded: bool,
     observer: Option<Observer>,
     track: Option<local_sky::Track>,
@@ -533,7 +556,7 @@ pub struct LunarPopup {
 impl PopupContent for LunarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
         if self.observer.is_some() {
-            Size::new(348., if self.expanded { 265. } else { 205. })
+            Size::new(348., if self.expanded { 252. } else { 205. })
         } else {
             Size::new(220., 180.)
         }
@@ -763,12 +786,23 @@ mod tests {
 
     #[test]
     fn disclosure_grows_in_place_and_paints_only_when_open_at_each_scale() {
+        for body in ["lunar", "sol"] {
+            assert_disclosure_for(body);
+        }
+    }
+
+    fn assert_disclosure_for(body: &str) {
         use hyprdeck_core::{MouseButton, PopupState};
         let theme = test_theme();
         let mut popup = PopupState::new();
         // Mimic Time Details: the child uses the shared device scale directly,
         // not the additional standalone popup presentation zoom.
-        popup.content = LunarModule::new(LunarConfig::default()).popup_content();
+        let lunar = LunarModule::new(LunarConfig::default());
+        popup.content = if body == "sol" {
+            lunar.supplementary_popup_content("sol")
+        } else {
+            lunar.popup_content()
+        };
         let measure = |p: &PopupState| p.content.as_ref().unwrap().desired_size(&theme).height;
         let click = InputEvent::MousePress {
             x: 328.,
@@ -783,7 +817,7 @@ mod tests {
         for scale in [1, 2] {
             popup.set_buffer_scale(scale);
             for expanded in [false, true, false] {
-                assert_eq!(measure(&popup), if expanded { 265. } else { 205. });
+                assert_eq!(measure(&popup), if expanded { 252. } else { 205. });
                 let b = Rect::new(13., 10., 376., measure(&popup));
                 let raster_width = 402 * scale as u32;
                 let mut pixmap = Pixmap::new(raster_width, 286 * scale as u32).unwrap();
@@ -809,7 +843,7 @@ mod tests {
                 ));
             }
             assert!(matches!(
-                popup.handle_event(&click, Rect::new(13., 10., 376., 265.)),
+                popup.handle_event(&click, Rect::new(13., 10., 376., 252.)),
                 Some(PopupEventResult::Handled)
             ));
         }
@@ -834,16 +868,16 @@ mod tests {
         ] {
             assert!(
                 Observer::from_config(&toml::from_str(bad).unwrap())
-                    .track(0)
+                    .track(local_sky::SkyBody::Moon, 0)
                     .is_none()
             );
         }
         let custom = Observer::from_config(&toml::from_str("latitude=0.0\nlongitude=0.0").unwrap())
-            .track(0)
+            .track(local_sky::SkyBody::Moon, 0)
             .unwrap();
         assert_eq!(
-            custom.points[local_sky::NOW].alt,
-            local_sky::position(0, 0., 0.).alt
+            custom.now.alt,
+            local_sky::position(local_sky::SkyBody::Moon, 0, 0., 0.).alt
         );
     }
 

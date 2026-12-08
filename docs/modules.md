@@ -65,3 +65,21 @@ outputs, falling back to the best available icon.
 Panels and dropdowns use logical coordinates for layout and hit testing. The shared renderer draws text
 and geometry directly at the popup zoom and the output's integer Wayland buffer scale; moving
 between differently scaled outputs does not change the logical dimensions of a dropdown.
+
+## Lunar sky chart
+
+The expanded Earth Moon widget shows the Moon's altitude and compass direction.
+The sky chart is north-up: the rim is the local horizon, the centre is directly
+overhead, and the marker shows the Moon now if it is up. The adjacent altitude
+chart includes time below the horizon: six hours back through eighteen ahead.
+Both refresh each minute without location services or network access. This is
+the Moon's centre relative to a level horizon, not a weather or terrain forecast.
+Other celestial bodies retain the phase-only view.
+
+Rochester, NY is the default city. To change it, set both coordinates under
+`[modules.lunar]`: `latitude` (positive north) and `longitude` (positive east);
+`observer_name` is an optional label. Partial or invalid coordinates suppress
+the chart rather than silently showing a different city's sky. The chart uses
+[Schlyter's lunar orbital elements and perturbations](https://stjarnhimlen.se/comp/ppcomp.html)
+with observer parallax; tests compare against
+[JPL Horizons](https://ssd.jpl.nasa.gov/horizons/manual.html) airless azimuth/elevation.

@@ -11,6 +11,8 @@
 //! (pre-rendered theme icon sets) is reserved and currently falls back to
 //! canvas.
 
+mod local_sky;
+
 use chrono::NaiveDate;
 use serde::Deserialize;
 
@@ -191,6 +193,14 @@ pub struct LunarConfig {
     /// half.
     #[serde(default)]
     pub display: DisplayMode,
+    /// Geodetic degrees, east-positive longitude. Both must be set together.
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    /// Optional friendly name shown in the expanded chart, never sent anywhere.
+    #[serde(default)]
+    pub observer_name: Option<String>,
 }
 
 fn default_body() -> String {
@@ -421,15 +431,24 @@ impl PanelModule for LunarModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        let illumination_fraction = {
-            let angle = (self.cached_phase - 0.5) * 2.0 * std::f64::consts::PI;
-            (angle.cos() + 1.0) / 2.0
+        let body = Body::parse(&self.config.body).unwrap_or(Body::Luna);
+        let phase_fraction = phase_angle(body, chrono::Local::now().date_naive());
+        let illumination_fraction = (1.0 - (std::f64::consts::TAU * phase_fraction).cos()) / 2.0;
+        let observer = if body == Body::Luna {
+            Some(Observer::from_config(&self.config))
+        } else {
+            None
         };
+        let track = observer
+            .as_ref()
+            .and_then(|o| o.track(chrono::Utc::now().timestamp()));
         Some(Box::new(LunarPopup {
-            phase_fraction: self.cached_phase,
+            observer,
+            track,
+            phase_fraction,
             body_name: self.config.body.clone(),
             illumination_fraction,
-            phase_name: self.cached_name.clone(),
+            phase_name: phase_name_for_angle(phase_fraction).label().to_owned(),
         }))
     }
 
@@ -469,6 +488,21 @@ impl PanelModule for LunarModule {
                     field_type: ConfigFieldType::Text { default: "en".to_owned() },
                 },
                 ConfigField {
+                    key: "latitude".into(), label:"Observer latitude".into(),
+                    description:"Local sky chart latitude in degrees north. Set longitude too.".into(),
+                    field_type:ConfigFieldType::Float { default:local_sky::LAT, min:Some(-90.), max:Some(90.) },
+                },
+                ConfigField {
+                    key: "longitude".into(), label:"Observer longitude".into(),
+                    description:"Local sky chart longitude in degrees east (west is negative).".into(),
+                    field_type:ConfigFieldType::Float { default:local_sky::LON, min:Some(-180.), max:Some(180.) },
+                },
+                ConfigField {
+                    key: "observer_name".into(), label:"Observer label".into(),
+                    description:"Local display name for the sky chart. No location requests are made.".into(),
+                    field_type:ConfigFieldType::Text { default:String::new() },
+                },
+                ConfigField {
                     key: "render_mode".to_owned(),
                     label: "Render mode".to_owned(),
                     description: "How the moon icon is drawn: canvas (vector disc, default), emoji (color-emoji font required for color output), ascii (Unicode geometric symbols), icons (reserved; falls back to canvas).".to_owned(),
@@ -486,6 +520,8 @@ impl PanelModule for LunarModule {
 
 /// Popup content for the lunar module — shows canvas-drawn moon, body name, and illumination.
 pub struct LunarPopup {
+    observer: Option<Observer>,
+    track: Option<local_sky::Track>,
     phase_fraction: f64,
     body_name: String,
     illumination_fraction: f64,
@@ -494,10 +530,18 @@ pub struct LunarPopup {
 
 impl PopupContent for LunarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
-        Size::new(220.0, 180.0)
+        if self.observer.is_some() {
+            Size::new(348., 208.)
+        } else {
+            Size::new(220., 180.)
+        }
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+        if let Some(observer) = &self.observer {
+            self.render_local_sky(canvas, theme, bounds, observer);
+            return;
+        }
         let moon_size = 80.0;
         let moon_bounds = Rect::new(
             bounds.x + (bounds.width - moon_size) / 2.0,
@@ -554,9 +598,13 @@ impl PopupContent for LunarPopup {
     }
 
     fn update(&mut self) -> bool {
-        false
+        self.refresh_at(chrono::Utc::now().timestamp())
     }
 }
+
+#[path = "lunar/sky_view.rs"]
+mod sky_view;
+use sky_view::Observer;
 
 #[cfg(test)]
 mod tests {
@@ -681,9 +729,68 @@ mod tests {
         }
     }
 
-    /// Every render mode must draw without panicking in both display modes.
-    /// Pixel assertions are limited to Canvas (and the Icons fallback): the
-    /// Emoji/Ascii modes depend on fonts installed on the test machine.
+    #[test]
+    fn sky_chart_keeps_offset_bounds_and_draws_both_plots() {
+        let t = test_theme();
+        let m = LunarModule::new(toml::from_str("").unwrap());
+        let p = m.popup_content().unwrap();
+        for w in [300.0, 348.0, 376.0, 392.0] {
+            let b = Rect::new(13., 17., w, p.desired_size(&t).height);
+            let mut pm = Pixmap::new(430, 245).unwrap();
+            p.render(&mut pm, &t, b);
+            let mut hits = [0; 2];
+            for y in 0..pm.height() {
+                for x in 0..pm.width() {
+                    let pixel = pm.pixel(x, y).unwrap();
+                    if pixel.alpha() == 0 {
+                        continue;
+                    }
+                    let (x, y) = (x as f32, y as f32);
+                    assert!(x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
+                    if y > b.y + 98. && y < b.y + 162. {
+                        hits[usize::from(x > b.x + 130.)] += 1;
+                    }
+                }
+            }
+            assert!(
+                hits.iter().all(|n| *n > 45),
+                "both charts must paint; hits={hits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_earth_bodies_and_unconfigured_locations() {
+        let theme = test_theme();
+        let module: LunarConfig = toml::from_str("body='io'").unwrap();
+        assert_eq!(
+            LunarModule::new(module)
+                .popup_content()
+                .unwrap()
+                .desired_size(&theme)
+                .height,
+            180.
+        );
+        for bad in [
+            "latitude=10.5",
+            "longitude=20.0",
+            "latitude=300.0\nlongitude=2.0",
+        ] {
+            assert!(
+                Observer::from_config(&toml::from_str(bad).unwrap())
+                    .track(0)
+                    .is_none()
+            );
+        }
+        let custom = Observer::from_config(&toml::from_str("latitude=0.0\nlongitude=0.0").unwrap())
+            .track(0)
+            .unwrap();
+        assert_eq!(
+            custom.points[local_sky::NOW].alt,
+            local_sky::position(0, 0., 0.).alt
+        );
+    }
+
     #[test]
     fn all_render_modes_render_without_panic() {
         let theme = test_theme();

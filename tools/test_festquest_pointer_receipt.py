@@ -1,6 +1,8 @@
 import copy
 import importlib.util
 import json
+import os
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -16,8 +18,8 @@ class PointerReceipt(unittest.TestCase):
                      "elapsed_ms": i, "context": {"focused": True}} for i in range(0, 10_001, 250)]
         run = {"schema": 1, **target}
         self.app = [
-            {"kind": "boot", "run": run, "epoch_ms": 49_500},
-            {"kind": "sample", "run": dict(run), "epoch_ms": 55_000, "state": {"rochester": True},
+            {"kind": "boot", "run": run, "epoch_ms": 50_200},
+            {"kind": "sample", "run": dict(run), "epoch_ms": 55_000, "since_boot_ms": 4800, "state": {"rochester": True},
              "counts": {"since_ms": 4800, "window_motion": 20, "window_relative": 18,
                         "on_foot_motion": 18, "vehicle_motion": 0, "camera_motion": 17}},
         ]
@@ -45,13 +47,18 @@ class PointerReceipt(unittest.TestCase):
                 self.run_eval()
 
     def test_rejects_partial_and_late_or_other_map_motion(self):
+        self.app[0]["epoch_ms"] = 49_999
+        self.app[1].update({"since_boot_ms": 5001})
         self.app[1]["counts"]["since_ms"] = 5001
         with self.assertRaisesRegex(ValueError, "no complete Rochester"):
             self.run_eval()
-        self.app[1]["epoch_ms"] = 60_001
+        self.app[1].update({"epoch_ms": 60_001, "since_boot_ms": 10002})
+        self.app[1]["counts"]["since_ms"] = 10002
         with self.assertRaisesRegex(ValueError, "no complete Rochester"):
             self.run_eval()
-        self.app[1]["epoch_ms"] = 59_999
+        self.app[0]["epoch_ms"] = 50_001
+        self.app[1].update({"epoch_ms": 59_999, "since_boot_ms": 9998})
+        self.app[1]["counts"]["since_ms"] = 9998
         self.app[1]["state"]["rochester"] = False
         with self.assertRaisesRegex(ValueError, "no complete Rochester"):
             self.run_eval()
@@ -66,9 +73,28 @@ class PointerReceipt(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "clock changed"):
             self.run_eval()
         self.obs[-1]["epoch_ms"] -= 100
+        self.app[1]["since_boot_ms"] -= 300
+        with self.assertRaisesRegex(ValueError, "game clock changed"):
+            self.run_eval()
+        self.app[1]["since_boot_ms"] += 300
         self.app[1]["kind"] = "boot"
         with self.assertRaisesRegex(ValueError, "multiple"):
             self.run_eval()
+
+
+    def test_refuses_common_file_and_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "receipt"
+            path.write_bytes(b"private")
+            os.chmod(path, 0o644)
+            with self.assertRaisesRegex(ValueError, "owner-only"):
+                adapter.read_private(path)
+            os.chmod(path, 0o600)
+            self.assertEqual(adapter.read_private(path), b"private")
+            link = Path(temp) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                adapter.read_private(link)
 
 
 if __name__ == "__main__":

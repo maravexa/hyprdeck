@@ -54,23 +54,25 @@ def evaluate(observer_data, game_data):
     records = parse_rows(game_data, PREFIX)
     require(2 <= len(records) <= 161 and records[0]["kind"] == "boot", "expected one app boot and samples")
     boot = integer(records[0]["epoch_ms"], 1)
-    last = boot - 1
+    previous = boot
     windows = []
     for index, row in enumerate(records):
         run = row["run"]
         require(run["schema"] == 1 and identity(run) == target, "game receipt is from a different run")
         now = integer(row["epoch_ms"], 1)
-        require(last <= now, "game clock moved backwards")
-        last = now
         if index == 0:
             continue
         require(row["kind"] == "sample", "multiple or unknown application boots")
-        duration = integer(row["counts"]["since_ms"], 1)
+        age = integer(row["since_boot_ms"])
+        duration = integer(row["counts"]["since_ms"])
+        require(now >= previous and abs(now - boot - age) <= 100
+                and abs(now - previous - duration) <= 100, "game clock changed during collection")
+        previous = now
         counters = {name: integer(row["counts"][name]) for name in COUNTS}
         rochester = row["state"]["rochester"]
         require(type(rochester) is bool, "invalid game state")
         start = now - duration
-        if start < max(times[0], boot) or now > times[-1] or not rochester:
+        if duration == 0 or start < max(times[0], boot) or now > times[-1] or not rochester:
             continue  # Never assign counters accrued outside the observer window.
         windows.append({"offset_ms": start - times[0], "duration_ms": duration,
                         "compositor_focus_samples": sum(

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{DateTime, Datelike, Local, Utc};
 use hyprdeck_core::notification_history::{HistoryCard, NotificationHistory};
 use hyprdeck_core::{
     EventResult, InputEvent, ModuleConfigSchema, MouseButton, PanelModule, Pixmap, Point,
@@ -158,6 +159,18 @@ fn wrap(text: &str, width: f32, font: &str, size: f32) -> Vec<String> {
     result
 }
 
+fn received_label(seconds: i64, now: DateTime<Local>) -> Option<String> {
+    let when = DateTime::<Utc>::from_timestamp(seconds, 0)?.with_timezone(&Local);
+    let pattern = if when.date_naive() == now.date_naive() {
+        "%-I:%M %p"
+    } else if when.year() == now.year() {
+        "%b %-d · %-I:%M %p"
+    } else {
+        "%b %-d %Y · %-I:%M %p"
+    };
+    Some(when.format(pattern).to_string())
+}
+
 impl Drawer {
     fn close(bounds: Rect) -> Rect {
         Rect::new(bounds.width - 46., 8., 36., 36.)
@@ -293,10 +306,28 @@ impl Drawer {
         } else {
             &card.app
         };
+        let mut app_w = w;
+        if let Some(label) = card
+            .received_unix
+            .and_then(|time| received_label(time, Local::now()))
+        {
+            let label_width = draw::measure_text_line(&label, font, 11.).ceil();
+            if label_width + 32. < w {
+                app_w = w - label_width - 10.;
+                draw::draw_text(
+                    canvas,
+                    &label,
+                    Rect::new(x + w - label_width, r.y + 6., label_width + 0.5, 16.),
+                    font,
+                    11.,
+                    MUTED,
+                );
+            }
+        }
         draw::draw_text_ellipsis(
             canvas,
             &app.replace('\n', " "),
-            Rect::new(x, r.y + 6., w, 16.),
+            Rect::new(x, r.y + 6., app_w, 16.),
             font,
             12.,
             cue,
@@ -538,6 +569,7 @@ mod tests {
             app: "Fixture".into(),
             icon: String::new(),
             desktop_entry: String::new(),
+            received_unix: None,
             summary: "Notification detail".into(),
             body: text.into(),
             agent_reload: false,

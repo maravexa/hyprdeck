@@ -16,6 +16,9 @@ pub struct HistoryCard {
     pub icon: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub desktop_entry: String,
+    /// Wall-clock time when HyprDeck last received this notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_unix: Option<i64>,
     pub summary: String,
     pub body: String,
     pub agent_reload: bool,
@@ -76,6 +79,7 @@ impl NotificationHistory {
             app: notification.app_name.clone(),
             icon: notification.app_icon.clone(),
             desktop_entry: notification.desktop_entry.clone(),
+            received_unix: Some(chrono::Utc::now().timestamp()),
             summary: notification.summary.clone(),
             body: notification.body.clone(),
             agent_reload: notification.is_agent_reload(),

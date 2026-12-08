@@ -193,6 +193,7 @@ mod tests {
             app: "Fixture".into(),
             icon: "playback".into(),
             desktop_entry: "Fixture".into(),
+            received_unix: Some(1_796_764_444),
             summary: "Stored".into(),
             body: "Plain text".into(),
             agent_reload: false,

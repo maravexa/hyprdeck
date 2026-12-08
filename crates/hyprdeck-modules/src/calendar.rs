@@ -279,9 +279,9 @@ impl PanelModule for CalendarModule {
 // ── Calendar popup ─────────────────────────────────────────────────────────────
 
 const CYAN: [u8; 4] = [106, 222, 250, 255];
-const GOLD: [u8; 4] = [249, 199, 115, 255];
 const GRID: [u8; 4] = [101, 137, 168, 112];
 const DETAIL_BG: [u8; 4] = [7, 23, 44, 126];
+const MENU_BG: [u8; 4] = [15, 32, 55, 255];
 const EMPHASIS: [u8; 4] = [55, 138, 175, 88];
 const HEADER: f32 = 36.;
 const WEEKDAY_HEADER: f32 = 26.;
@@ -449,13 +449,12 @@ impl CalendarPopup {
         let period = Rect::new(center - half_period, bounds.y, 2. * half_period, HEADER);
         let previous = Rect::new(period.x - arrow, bounds.y, arrow, HEADER);
         let next = Rect::new(center + half_period, bounds.y, arrow, HEADER);
-        let show_menu = self.menu_focus.is_some();
-        let menu_height = if show_menu { MENU_HEIGHT } else { 0. };
-        let menu = Rect::new(left, bounds.y + HEADER, 172.0_f32.min(width), menu_height);
+        // Paint the menu over the calendar. Its visibility is not a layout input.
+        let menu = Rect::new(left, bounds.y + HEADER, 172.0_f32.min(width), MENU_HEIGHT);
         let rows = self.cells.len() / self.period.cols();
         let cell_height = self.cell_height();
         let grid_height = WEEKDAY_HEADER + rows as f32 * cell_height;
-        let grid = Rect::new(left, menu.y + menu_height, width, grid_height);
+        let grid = Rect::new(left, bounds.y + HEADER, width, grid_height);
         let week_number_width = if self.show_week_numbers && self.view == View::Gregorian {
             23.
         } else {
@@ -702,16 +701,6 @@ impl CalendarPopup {
         let title_width = render_utils::measure_text_line(title, font, size);
         render_utils::draw_text(canvas, title, l.heading, font, size, CYAN);
         if self.spacious {
-            if l.heading.width > title_width + 8. {
-                let p = Point::new(l.heading.x + title_width + 7., l.heading.center().y);
-                draw_chevron(
-                    canvas,
-                    p,
-                    0.,
-                    if self.menu_focus.is_some() { -1. } else { 1. },
-                    CYAN,
-                );
-            }
             for (rect, action, direction) in [
                 (l.previous, CalendarAction::Previous, -1.),
                 (l.next, CalendarAction::Next, 1.),
@@ -869,7 +858,7 @@ impl CalendarPopup {
                 canvas,
                 Point::new(cell.x + cell.width - 8., cell.center().y),
                 2.,
-                GOLD,
+                CYAN,
             );
         }
         let font = &theme.fonts.family;
@@ -901,8 +890,7 @@ impl CalendarPopup {
         for (index, (tone, label)) in self.details().into_iter().enumerate() {
             let (inset, size, color) = match tone {
                 DetailTone::Date => (47., 13., fg),
-                DetailTone::Federal => (20., 12., GOLD),
-                DetailTone::Discordian => (20., 12., CYAN),
+                DetailTone::Federal | DetailTone::Discordian => (20., 12., CYAN),
                 DetailTone::Note => (20., 11., render_utils::dim_color(fg, 0.72)),
             };
             let y = if index == 0 {
@@ -924,7 +912,7 @@ impl CalendarPopup {
         };
         let fg = theme.colors.foreground;
         let font = &theme.fonts.family;
-        render_utils::fill_rounded_rect(canvas, l.menu, DETAIL_BG, 5.);
+        render_utils::fill_rounded_rect(canvas, l.menu, MENU_BG, 5.);
         render_utils::stroke_rounded_rect(canvas, l.menu.inset(0.5, 0.5, 0.5, 0.5), GRID, 5., 1.);
         for (index, view) in [View::Gregorian, View::Discordian].into_iter().enumerate() {
             let row = l.menu_row(index);
@@ -1129,13 +1117,17 @@ mod tests {
             ]
         );
         let heading = initial.heading.center();
+        let before_menu = popup.layout(bounds());
         assert!(matches!(
             activate_at(&mut popup, heading),
             PopupEventResult::Handled
         ));
         assert_eq!(popup.menu_focus, Some(View::Gregorian));
         let menu = popup.layout(bounds());
-        assert_eq!(menu.grid.y, HEADER + MENU_HEIGHT);
+        assert_eq!(menu.grid.y, before_menu.grid.y);
+        assert_eq!(menu.grid.height, before_menu.grid.height);
+        assert_eq!(menu.details.y, before_menu.details.y);
+        assert_eq!(menu.details.height, before_menu.details.height);
         let row = menu.menu_row(1).center();
         assert!(matches!(
             activate_at(&mut popup, row),
@@ -1159,6 +1151,33 @@ mod tests {
         assert!(popup.expanded);
         assert!(popup.menu_focus.is_none());
         assert!(matches!(cfg.system, CalendarSystem::Gregorian));
+    }
+
+    #[test]
+    fn mode_menu_dismissal_does_not_click_the_day_underneath() {
+        let today = date(2026, 7, 1);
+        let mut popup = CalendarPopup::for_date(&CalendarConfig::default(), true, true, today);
+        let layout = popup.layout(bounds());
+        let heading = layout.heading.center();
+        let target = date(2026, 7, 3);
+        let day = cell_for(&popup, target).center();
+        assert!(!layout.menu.contains(day));
+        assert!(matches!(
+            activate_at(&mut popup, heading),
+            PopupEventResult::Handled
+        ));
+        assert!(popup.menu_focus.is_some());
+        assert!(matches!(
+            activate_at(&mut popup, day),
+            PopupEventResult::Handled
+        ));
+        assert!(popup.menu_focus.is_none());
+        assert_eq!(popup.selected, today);
+        assert!(matches!(
+            activate_at(&mut popup, day),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(popup.selected, target);
     }
 
     #[test]

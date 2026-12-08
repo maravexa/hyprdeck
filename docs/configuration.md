@@ -112,3 +112,26 @@ sources are omitted from the input picker so it lists physical/capture inputs.
 Actions are tagged TOML tables: `{ type = "exec", command = "program", args = [] }`, `{ type = "hypr_dispatch", dispatch = "workspace 2" }`, `{ type = "hyprland_exec", variable = "menu", fallback = "wofi --show drun" }`, or `{ type = "chain", actions = [...] }`. `hyprland_exec` reads the last active definition of the named variable from `hyprland.conf` and runs its command through the shell. `module_action` is parsed but currently reserved; see [known limitations](known-limitations.md).
 
 For panel placement, layouts, and style settings, see [Themes](themes.md).
+
+### Notification history
+
+Classic GNOME includes a notification bell at the right end of the top bar.
+Click it to toggle the midnight-blue drawer on that display, scroll through
+older entries, and use a card's × to dismiss it. Use the header ×, the bell
+again, or Escape while the panel or drawer has focus to close it without
+dismissing entries.
+
+The drawer keeps up to 256 recent cards. Toast timeouts and an application's
+`CloseNotification` close the toast only; explicitly dismissing a drawer
+card removes it from history too. Installed theme icon names can appear on
+cards and toasts; unknown icons, file paths and URLs use app initials instead.
+The drawer presents plain text and does not add actions that applications
+did not supply.
+
+History is stored only on this machine with private permissions under
+`$XDG_STATE_HOME/hyprdeck-notification-history/` (defaulting to
+`~/.local/state/hyprdeck-notification-history/`). It survives panel refresh,
+process restart, and normal reboot without replaying old toasts. The oldest
+entries are removed at the limit. Other themes can add `notification_history`
+to a panel's module list. This is not a second notification daemon; application
+history is available only for notifications HyprDeck receives.

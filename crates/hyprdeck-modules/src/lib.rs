@@ -6,6 +6,7 @@ pub mod icon_utils;
 pub mod lunar;
 pub mod menu;
 pub mod network;
+pub mod notification_drawer;
 pub mod power;
 pub mod render_utils;
 pub mod shell;
@@ -34,6 +35,9 @@ pub use workspaces::WorkspacesModule;
 /// deserialising its own config section; unrecognised keys are silently ignored.
 pub fn create_module(id: &str, config: toml::Value) -> Option<Box<dyn hyprdeck_core::PanelModule>> {
     match id {
+        notification_drawer::ID => {
+            Some(Box::new(notification_drawer::NotificationWidget::default()))
+        }
         "calendar" => {
             let cfg = parse_module_config::<calendar::CalendarConfig>(id, config);
             Some(Box::new(CalendarModule::new(cfg)))
@@ -122,6 +126,7 @@ pub fn builtin_module_ids() -> &'static [&'static str] {
         "lunar",
         "menu_button",
         "network",
+        notification_drawer::ID,
         "power",
         "shell",
         "sound",
@@ -227,7 +232,7 @@ mod tests {
     #[test]
     fn available_modules_matches_registry() {
         let ids = builtin_module_ids();
-        assert_eq!(ids.len(), 13);
+        assert_eq!(ids.len(), 14);
         for id in ids {
             assert!(
                 create_module(id, empty_config()).is_some(),

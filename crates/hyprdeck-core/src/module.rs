@@ -157,6 +157,13 @@ pub trait PanelModule: Send {
         false
     }
 
+    /// Provide a shared history source to notification indicator modules.
+    fn connect_notification_history(
+        &mut self,
+        _history: &crate::notification_history::NotificationHistory,
+    ) {
+    }
+
     /// Render the module into `canvas` within the given `bounds`.
     ///
     /// The pixmap is shared across all modules in the panel; modules must

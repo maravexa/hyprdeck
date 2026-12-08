@@ -8,7 +8,7 @@ layout   = "horizontal"
 auto_hide = { mode = "disabled" }
 modules_start  = ["menu_button", "hyprcube"]
 modules_center = ["calendar", "clock"]
-modules_end    = ["lunar", "sound", "network", "power"]
+modules_end    = ["lunar", "sound", "network", "power", "notification_history"]
 
 [panels.module_styles.window_list]
 active_background   = "#4a90d9"

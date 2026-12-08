@@ -11,6 +11,7 @@ pub mod ipc;
 pub mod layout;
 pub mod module;
 pub mod notification;
+pub mod notification_history;
 pub mod output;
 pub mod panel;
 pub mod popup;
@@ -47,6 +48,7 @@ pub use module::{
 pub use notification::{
     NOTIFICATION_HEIGHT, Notification, NotificationAction, NotificationCenter, NotificationChange,
     NotificationPlacement, NotificationRequest, notification_placement, render_notification,
+    render_notification_with_icon,
 };
 pub use output::OutputState;
 pub use panel::{

@@ -14,6 +14,20 @@ pub fn load_freedesktop_icon(name: &str, size: u16) -> Option<image::RgbaImage> 
     load_icon_from_path_at_size(&path, size)
 }
 
+/// Notification-supplied names are theme identifiers, never paths or URLs.
+pub fn load_notification_icon(name: &str) -> Option<image::RgbaImage> {
+    if name.is_empty()
+        || name.len() > 96
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    load_freedesktop_icon(name, 64)
+}
+
 /// Load and decode an icon from an arbitrary file path.
 pub fn load_icon_from_path(path: &Path) -> Option<image::RgbaImage> {
     load_icon_from_path_at_size(path, 64)

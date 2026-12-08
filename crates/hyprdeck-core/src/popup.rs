@@ -59,6 +59,11 @@ pub trait PopupContent: Send {
     /// Advance popup state by one tick. Returns `true` if a redraw is needed.
     fn update(&mut self) -> bool;
 
+    /// Presentation zoom independent of the output's physical buffer scale.
+    fn presentation_scale(&self) -> f32 {
+        DEFAULT_POPUP_SCALE
+    }
+
     /// Whether the popup is in an active drag state (e.g., slider being dragged).
     /// Prevents premature close when the pointer briefly leaves the popup bounds.
     fn is_dragging(&self) -> bool {
@@ -254,10 +259,8 @@ impl PopupState {
         // close() destroys any existing Wayland surface before we replace content.
         self.close();
         self.active_module = Some(module_id);
-        self.content = Some(Box::new(ScaledPopupContent::new(
-            content,
-            DEFAULT_POPUP_SCALE,
-        )));
+        let zoom = content.presentation_scale();
+        self.content = Some(Box::new(ScaledPopupContent::new(content, zoom)));
         self.dirty = true;
     }
 

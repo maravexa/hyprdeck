@@ -36,13 +36,14 @@ mod handoff_overlay;
 mod handoff_protocol;
 mod handoff_session;
 mod instance;
+mod notification_store;
 mod notifications;
 
 use hyprdeck_core::ipc::HyprIpc;
 use hyprdeck_core::{
     App, Edge, InputEvent, InputResult, MouseButton, NOTIFICATION_HEIGHT, Notification,
     NotificationCenter, PopupEventResult, Rect, dispatch_action, keymod, notification_placement,
-    render_notification,
+    render_notification_with_icon,
 };
 use tokio::sync::mpsc;
 
@@ -126,6 +127,7 @@ struct AppState {
     /// Notifications received by the D-Bus service. Surfaces are owned here
     /// because the Wayland queue must be manipulated on this event-loop task.
     notification_center: NotificationCenter,
+    notification_history: hyprdeck_core::notification_history::NotificationHistory,
     notification_surfaces: HashMap<u32, NotificationSurface>,
     notification_output: Option<String>,
     /// Popups scheduled to close after the pointer leaves their surface.
@@ -154,7 +156,9 @@ impl NotificationSurface {
         if !self.configured {
             return;
         }
-        render_notification(&mut self.canvas, &self.notification, theme);
+        let icon =
+            hyprdeck_modules::icon_utils::load_notification_icon(&self.notification.app_icon);
+        render_notification_with_icon(&mut self.canvas, &self.notification, theme, icon.as_ref());
         let stride = self.width as i32 * 4;
         let (buffer, data) = match self.pool.create_buffer(
             self.width as i32,
@@ -291,6 +295,13 @@ impl AppState {
             if needs_rebuild {
                 self.app.remove_output(&name);
                 self.app.add_output(name.clone(), width, height);
+                if let Some(output) = self.app.outputs.get_mut(&name) {
+                    for panel in &mut output.panels {
+                        for module in &mut panel.modules {
+                            module.connect_notification_history(&self.notification_history);
+                        }
+                    }
+                }
                 self.create_surfaces_for_output(&name, qh);
                 changed = true;
             }
@@ -532,6 +543,8 @@ impl AppState {
 
         let wl_output = self.wl_outputs.get(output_name).cloned();
 
+        let history_drawer =
+            module_id == hyprdeck_modules::notification_drawer::ID && edge == Edge::Top;
         let scale = wl_output
             .as_ref()
             .and_then(|out| self.output_state.info(out))
@@ -563,6 +576,10 @@ impl AppState {
         // with the popup's cross-axis centre aligned on the triggering module.
         // Clamp to keep the popup fully on-screen (4px margin from output edge).
         match edge {
+            Edge::Top if history_drawer => {
+                layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+                layer.set_margin(panel_h as i32 + 4, 8, 0, 0);
+            }
             Edge::Top => {
                 layer.set_anchor(Anchor::TOP | Anchor::LEFT);
 
@@ -661,6 +678,17 @@ impl AppState {
                 module_id,
                 module_bounds,
             } => {
+                if module_id == hyprdeck_modules::notification_drawer::ID {
+                    for (name, output) in &mut self.app.outputs {
+                        for (index, panel) in output.panels.iter_mut().enumerate() {
+                            if (name != output_name || index != panel_idx)
+                                && panel.popup.active_module.as_deref() == Some(module_id.as_str())
+                            {
+                                panel.popup.close();
+                            }
+                        }
+                    }
+                }
                 self.create_popup_surface_for_panel(
                     output_name,
                     panel_idx,
@@ -1022,6 +1050,18 @@ impl KeyboardHandler for AppState {
             }
             self.dispatch_popup_event(&output_name, panel_idx, input);
         } else if let Some((output_name, panel_idx)) = self.find_panel_for_surface(&surface) {
+            if event.keysym == Keysym::Escape
+                && let Some(panel) = self
+                    .app
+                    .outputs
+                    .get_mut(&output_name)
+                    .and_then(|out| out.panels.get_mut(panel_idx))
+                && panel.popup.active_module.as_deref()
+                    == Some(hyprdeck_modules::notification_drawer::ID)
+            {
+                panel.popup.close();
+                return;
+            }
             let result = {
                 let output = self.app.outputs.get_mut(&output_name).unwrap();
                 output.panels[panel_idx].handle_input(input)
@@ -1110,7 +1150,16 @@ impl PointerHandler for AppState {
                             .and_then(|p| p.popup.content.as_ref())
                             .map(|c| c.is_dragging())
                             .unwrap_or(false);
-                        if !is_dragging {
+                        let history_drawer = self
+                            .app
+                            .outputs
+                            .get(&output_name)
+                            .and_then(|out| out.panels.get(panel_idx))
+                            .is_some_and(|panel| {
+                                panel.popup.active_module.as_deref()
+                                    == Some(hyprdeck_modules::notification_drawer::ID)
+                            });
+                        if !is_dragging && !history_drawer {
                             self.popup_close
                                 .schedule(&output_name, panel_idx, Instant::now());
                         }
@@ -1796,6 +1845,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let registry_state = RegistryState::new(&globals);
     let seat_state = SeatState::new(&globals, &qh);
 
+    let (notification_history, mut notification_history_writer) = notification_store::load();
     let (handoff_tx, mut handoff_rx) = mpsc::channel(4);
     let mut app_state = AppState {
         app,
@@ -1811,7 +1861,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         keyboard_focus_surface: None,
         modifiers: 0,
         hypr_socket,
-        notification_center: NotificationCenter::default(),
+        notification_center: NotificationCenter::with_history(notification_history.clone()),
+        notification_history,
         notification_surfaces: HashMap::new(),
         notification_output: None,
         popup_close: PopupCloseTracker::default(),
@@ -2038,6 +2089,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         {
             app_state.stop_visible_handoff();
         }
+        if app_state.notification_center.close_dismissed_toasts() {
+            let state = hypr_state.read().await;
+            app_state.sync_notification_surfaces(&state, &qh, true);
+        }
+        if let Some(writer) = &mut notification_history_writer {
+            writer.update(&app_state.notification_history);
+        }
+
         // After any event, render dirty panels and flush submissions.
         app_state.app.render_dirty();
         event_queue.flush()?;
@@ -2072,6 +2131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     app_state.stop_visible_handoff();
     control_reader.abort();
     let _ = control_reader.await;
+    if let Some(writer) = notification_history_writer {
+        writer.finish().await;
+    }
     info!("HyprDeck shutting down");
     Ok(())
 }

@@ -88,9 +88,32 @@ pub enum NotificationChange {
 #[derive(Debug, Default)]
 pub struct NotificationCenter {
     notifications: VecDeque<Notification>,
+    history: crate::notification_history::NotificationHistory,
 }
 
 impl NotificationCenter {
+    pub fn with_history(history: crate::notification_history::NotificationHistory) -> Self {
+        Self {
+            history,
+            ..Self::default()
+        }
+    }
+
+    /// Close a toast when its card is dismissed. A toast expiring or an app
+    /// closing its toast does not act as a user's history dismissal.
+    pub fn close_dismissed_toasts(&mut self) -> bool {
+        let ids: Vec<_> = self
+            .notifications
+            .iter()
+            .filter(|item| self.history.dismissed_toast(item.id))
+            .map(|item| item.id)
+            .collect();
+        for id in &ids {
+            self.close(*id);
+        }
+        !ids.is_empty()
+    }
+
     pub fn notify(
         &mut self,
         request: NotificationRequest,
@@ -99,6 +122,7 @@ impl NotificationCenter {
     ) -> NotificationChange {
         let id = request.id;
         let notification = Notification::from_request(request, config, now);
+        self.history.remember(&notification);
         if let Some(existing) = self.notifications.iter_mut().find(|item| item.id == id) {
             *existing = notification;
             NotificationChange::Replaced(id)
@@ -116,7 +140,7 @@ impl NotificationCenter {
         now: Instant,
     ) {
         self.close(0);
-        self.notifications.push_back(Notification {
+        let notification = Notification {
             id: 0,
             app_name: "HyprDeck".into(),
             app_icon: String::new(),
@@ -129,12 +153,15 @@ impl NotificationCenter {
             actions: Vec::new(),
             expires_at: Some(now + Duration::from_secs(8)),
             agent_reload: true,
-        });
+        };
+        self.history.remember(&notification);
+        self.notifications.push_back(notification);
     }
 
     pub fn close(&mut self, id: u32) -> Option<NotificationChange> {
         let index = self.notifications.iter().position(|item| item.id == id)?;
         self.notifications.remove(index);
+        self.history.forget_toast(id);
         Some(NotificationChange::Closed(id))
     }
 
@@ -143,6 +170,7 @@ impl NotificationCenter {
         self.notifications.retain(|notification| {
             let keep = !notification.expired(now);
             if !keep {
+                self.history.forget_toast(notification.id);
                 expired.push(NotificationChange::Closed(notification.id));
             }
             keep
@@ -238,6 +266,15 @@ pub fn notification_placement(
 
 /// Render one compact notification using the currently selected panel theme.
 pub fn render_notification(canvas: &mut Canvas, notification: &Notification, theme: &ThemeContext) {
+    render_notification_with_icon(canvas, notification, theme, None);
+}
+
+pub fn render_notification_with_icon(
+    canvas: &mut Canvas,
+    notification: &Notification,
+    theme: &ThemeContext,
+    icon: Option<&image::RgbaImage>,
+) {
     canvas.clear();
     let bounds = Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
     canvas.fill_rounded_rect_alpha(
@@ -263,7 +300,40 @@ pub fn render_notification(canvas: &mut Canvas, notification: &Notification, the
         theme.colors.accent
     };
     canvas.fill_rounded_rect(accent, accent_color, 2.0);
-    let content_x = 16.0;
+    let content_x = if bounds.width >= 145.0 { 65.0 } else { 16.0 };
+    if content_x > 16.0 {
+        let tile = Rect::new(14.0, 17.0, 40.0, 40.0);
+        let ink = if notification.agent_reload {
+            orange
+        } else {
+            theme.colors.foreground
+        };
+        canvas.fill_rounded_rect(
+            tile,
+            if notification.agent_reload {
+                [66, 35, 20, 255]
+            } else {
+                [88, 114, 157, 150]
+            },
+            6.0,
+        );
+        if let Some(icon) = icon {
+            canvas.draw_image(icon, tile.inset(4.0, 4.0, 4.0, 4.0));
+        } else {
+            let initial = notification
+                .app_name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .unwrap_or('?');
+            canvas.draw_text_centered(
+                &initial.to_uppercase().to_string(),
+                tile,
+                &theme.fonts.family,
+                17.0,
+                ink,
+            );
+        }
+    }
     let content_width = (bounds.width - content_x - 12.0).max(1.0);
     let title = if notification.summary.trim().is_empty() {
         &notification.app_name
@@ -366,6 +436,46 @@ mod tests {
             vec![NotificationChange::Closed(1)]
         );
         assert_eq!(center.len(), 1);
+    }
+
+    #[test]
+    fn history_lifetime_is_independent_of_toasts_and_replaces_an_active_id() {
+        let now = Instant::now();
+        let history = crate::notification_history::NotificationHistory::default();
+        let mut center = NotificationCenter::with_history(history.clone());
+        center.notify(request(1, 1), &config(), now);
+        let key = history.snapshot().1[0].key;
+        center.notify(request(1, 1), &config(), now);
+        assert_eq!(history.snapshot().1.len(), 1);
+        assert_eq!(history.snapshot().1[0].key, key);
+        center.expire(now + Duration::from_millis(2));
+        assert!(center.is_empty());
+        assert_eq!(history.snapshot().1.len(), 1);
+
+        center.notify(request(2, 0), &config(), now);
+        center.close(2);
+        assert!(center.is_empty());
+        assert_eq!(history.snapshot().1.len(), 2);
+        center.notify(request(3, 0), &config(), now);
+        let key = history.snapshot().1[0].key;
+        assert!(history.dismiss(key));
+        assert!(center.close_dismissed_toasts());
+        assert!(center.is_empty());
+        assert_eq!(history.snapshot().1.len(), 2);
+        assert!(!history.dismiss(key));
+    }
+
+    #[test]
+    fn reboot_reused_dbus_id_does_not_replace_restored_card() {
+        let now = Instant::now();
+        let history = crate::notification_history::NotificationHistory::default();
+        NotificationCenter::with_history(history.clone()).notify(request(1, 0), &config(), now);
+        let saved = (*history.snapshot().1).clone();
+        let history = crate::notification_history::NotificationHistory::restore(saved);
+        NotificationCenter::with_history(history.clone()).notify(request(1, 0), &config(), now);
+        let (_, cards) = history.snapshot();
+        assert_eq!(cards.len(), 2);
+        assert_ne!(cards[0].key, cards[1].key);
     }
 
     #[test]

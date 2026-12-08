@@ -43,8 +43,8 @@ use hyprdeck_core::ipc::HyprIpc;
 use hyprdeck_core::{
     App, Edge, InputEvent, InputResult, MouseButton, NOTIFICATION_HEIGHT, Notification,
     NotificationCenter, PopupEventResult, Rect, dispatch_action, keymod, notification_placement,
-    render_notification_with_icon,
 };
+use hyprdeck_modules::notification_card::{render_toast, toast_icon};
 use tokio::sync::mpsc;
 
 use crate::borrowed_fd::BorrowedAsyncFd;
@@ -145,10 +145,10 @@ struct NotificationSurface {
     notification: Notification,
     output_name: String,
     layer_surface: LayerSurface,
-    canvas: hyprdeck_core::Canvas,
     pool: SlotPool,
     width: u32,
     height: u32,
+    buffer_scale: i32,
     configured: bool,
 }
 
@@ -157,14 +157,30 @@ impl NotificationSurface {
         if !self.configured {
             return;
         }
-        let icon =
-            hyprdeck_modules::icon_utils::load_notification_icon(&self.notification.app_icon);
-        render_notification_with_icon(&mut self.canvas, &self.notification, theme, icon.as_ref());
-        let stride = self.width as i32 * 4;
+        let scale = self.buffer_scale.max(1) as u32;
+        let Some(width) = self
+            .width
+            .checked_mul(scale)
+            .filter(|w| *w <= i32::MAX as u32 / 4)
+        else {
+            return;
+        };
+        let Some(height) = self
+            .height
+            .checked_mul(scale)
+            .filter(|h| *h <= i32::MAX as u32)
+        else {
+            return;
+        };
+        let Some(mut canvas) = hyprdeck_core::Pixmap::new(width, height) else {
+            return;
+        };
+        let icon = toast_icon(&self.notification);
+        render_toast(&mut canvas, &self.notification, theme, icon.as_ref(), scale);
         let (buffer, data) = match self.pool.create_buffer(
-            self.width as i32,
-            self.height as i32,
-            stride,
+            width as i32,
+            height as i32,
+            width as i32 * 4,
             wl_shm::Format::Argb8888,
         ) {
             Ok(pair) => pair,
@@ -173,7 +189,7 @@ impl NotificationSurface {
                 return;
             }
         };
-        let source = self.canvas.data();
+        let source = canvas.data();
         for index in 0..(data.len().min(source.len()) / 4) {
             data[index * 4] = source[index * 4 + 2];
             data[index * 4 + 1] = source[index * 4 + 1];
@@ -185,7 +201,8 @@ impl NotificationSurface {
             error!(?error, "failed to attach notification buffer");
             return;
         }
-        surface.damage_buffer(0, 0, self.width as i32, self.height as i32);
+        surface.set_buffer_scale(scale as i32);
+        surface.damage_buffer(0, 0, width as i32, height as i32);
         surface.commit();
     }
 }
@@ -419,6 +436,10 @@ impl AppState {
             return;
         };
         let wl_output = self.wl_outputs.get(&output_name).cloned();
+        let buffer_scale = wl_output
+            .as_ref()
+            .and_then(|out| self.output_state.info(out))
+            .map_or(1, |info| info.scale_factor.max(1));
         let output_width = output.width;
         let config = self.app.config.notifications.clone();
         let notifications: Vec<Notification> = self
@@ -478,10 +499,10 @@ impl AppState {
                     notification,
                     output_name: output_name.clone(),
                     layer_surface: layer,
-                    canvas: hyprdeck_core::Canvas::new(config.width, NOTIFICATION_HEIGHT),
                     pool,
                     width: config.width,
                     height: NOTIFICATION_HEIGHT,
+                    buffer_scale,
                     configured: false,
                 },
             );
@@ -1438,6 +1459,15 @@ impl CompositorHandler for AppState {
             && let Some(output) = self.app.outputs.get_mut(&output)
         {
             output.panels[idx].set_buffer_scale(new_factor);
+        } else if let Some((id, notification)) = self
+            .notification_surfaces
+            .iter_mut()
+            .find(|(_, notification)| notification.layer_surface.wl_surface() == surface)
+            && notification.buffer_scale != new_factor
+        {
+            notification.buffer_scale = new_factor;
+            let id = *id;
+            self.render_notification_surface(id);
         }
     }
 
@@ -1623,17 +1653,11 @@ impl LayerShellHandler for AppState {
         }) {
             let (width, height) = configure.new_size;
             if let Some(surface) = self.notification_surfaces.get_mut(&id) {
-                if width != 0 && height != 0 && (width != surface.width || height != surface.height)
-                {
+                if width != 0 {
                     surface.width = width;
+                }
+                if height != 0 {
                     surface.height = height;
-                    surface.canvas.resize(width, height);
-                    let needed = (width as usize * height as usize * 4).max(4096);
-                    if needed > surface.pool.len()
-                        && let Err(error) = surface.pool.resize(needed)
-                    {
-                        error!(?error, "failed to resize notification shared memory");
-                    }
                 }
                 surface.configured = true;
             }

@@ -115,20 +115,21 @@ For panel placement, layouts, and style settings, see [Themes](themes.md).
 
 ### Notification history
 
-Classic GNOME includes a notification bell at the right end of the top bar.
-Click it to toggle the midnight-blue drawer on that display, scroll through
-older entries, and use a card's × to dismiss it. Use the header ×, the bell
-again, or Escape while the panel or drawer has focus to close it without
-dismissing entries.
+Classic GNOME includes a white exclamation mark near the right end of the top
+bar. It gently glows cyan while there are cards in history and stays plain
+white when the drawer is empty. With `HYPRDECK_REDUCED_MOTION` set, the cyan
+glow stays steady. Click the mark to toggle the midnight-blue drawer on
+that display, or press Escape to close it without dismissing any entries.
 
 The drawer keeps up to 256 recent cards. Toast timeouts and an application's
 `CloseNotification` close the toast only; explicitly dismissing a drawer
 card removes it from history too. The drawer runs along the right edge
-between the bars and uses the taskbar's application icon lookup. New cards
-show the local received time. Older saved cards without a time remain blank.
-Hover over the header × to preview which cards it will clear. Click × to
-clear them, or use Escape or the bell to close without clearing. Click a
-card to show all of its saved text, then choose **Dismiss** or **Open**.
+between the bars. Toasts and drawer cards use the same app icon, typography,
+and local received time. Older saved cards without a time remain blank.
+Application notifications have cyan borders and local agent reload receipts
+have orange borders. Hover over the header × to preview with red borders
+which cards it will clear. Click × to clear them. Click a card to show all
+of its saved text, then choose **Dismiss** or **Open**.
 Open uses the application's own default notification action when available,
 or switches to a single verified sender window. It is disabled when neither
 is available, including for cards restored after a restart. The drawer never

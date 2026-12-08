@@ -201,6 +201,20 @@ impl Panel {
         needs_redraw
     }
 
+    pub(crate) fn modules_animating(&self) -> bool {
+        self.modules.iter().any(|module| module.is_animating())
+    }
+
+    pub(crate) fn tick_module_animations(&mut self, dt: f32) {
+        for module in self
+            .modules
+            .iter_mut()
+            .filter(|module| module.is_animating())
+        {
+            self.dirty |= module.tick_animation(dt);
+        }
+    }
+
     /// Notify the panel that a Hyprland IPC event occurred.
     ///
     /// Uses the "modules poll shared state" model: we simply mark the panel

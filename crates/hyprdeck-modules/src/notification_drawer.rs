@@ -3,29 +3,32 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Local, Utc};
 use hyprdeck_core::notification_history::{HistoryCard, NotificationHistory};
 use hyprdeck_core::{
     EventResult, InputEvent, ModuleConfigSchema, MouseButton, PanelModule, Pixmap, Point,
     PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
 };
 
-use crate::{icon_utils, render_utils as draw};
+use crate::notification_card::{
+    self as card_ui, BODY_SIZE, COMPACT_HEIGHT as CARD_HEIGHT, CYAN, CardContent, ExpandedText,
+    MUTED, TEXT, TITLE_SIZE,
+};
+use crate::render_utils as draw;
 
 pub const ID: &str = "notification_history";
 const HEADER: f32 = 52.0;
-const CARD_HEIGHT: f32 = 76.0;
 const CARD_GAP: f32 = 8.0;
 const MARGIN: f32 = 12.0;
-const TEXT: [u8; 4] = [229, 239, 255, 255];
-const MUTED: [u8; 4] = [156, 176, 205, 255];
-const CYAN: [u8; 4] = [106, 222, 250, 255];
 const DISMISS_INK: [u8; 4] = [255, 164, 169, 255];
 const DISMISS_BUTTON: [u8; 4] = [120, 36, 52, 255];
 const CLEAR_PREVIEW_BORDER: [u8; 4] = [246, 92, 104, 255];
 const PULSE_SECONDS: f32 = 1.65;
 const PULSE_FRAME_SECONDS: f32 = 1. / 24.;
 const PULSE_DURATION: f32 = 5.;
+const INDICATOR_PULSE_SECONDS: f32 = 3.2;
+const INDICATOR_FRAME_SECONDS: f32 = 1. / 20.;
+const INDICATOR_MIN_ALPHA: u8 = 35;
+const INDICATOR_MAX_ALPHA: u8 = 110;
 
 fn preview_border(seconds: f32) -> [u8; 4] {
     let mut color = CLEAR_PREVIEW_BORDER;
@@ -38,7 +41,31 @@ const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
 #[derive(Default)]
 pub struct NotificationWidget {
     history: NotificationHistory,
-    count: usize,
+    has_history: bool,
+    reduced_motion: bool,
+    pulse_phase: f32,
+    pulse_frame: f32,
+    glow_alpha: u8,
+}
+
+impl NotificationWidget {
+    fn refresh_presence(&mut self) -> bool {
+        let has_history = !self.history.snapshot().1.is_empty();
+        if self.has_history == has_history {
+            return false;
+        }
+        self.has_history = has_history;
+        self.pulse_phase = 0.;
+        self.pulse_frame = 0.;
+        self.glow_alpha = if !has_history {
+            0
+        } else if self.reduced_motion {
+            (INDICATOR_MAX_ALPHA + INDICATOR_MIN_ALPHA) / 2
+        } else {
+            INDICATOR_MIN_ALPHA
+        };
+        true
+    }
 }
 
 impl PanelModule for NotificationWidget {
@@ -50,41 +77,58 @@ impl PanelModule for NotificationWidget {
     }
     fn connect_notification_history(&mut self, history: &NotificationHistory) {
         self.history = history.clone();
-        self.count = history.snapshot().1.len();
+        self.reduced_motion = std::env::var_os("HYPRDECK_REDUCED_MOTION").is_some();
+        self.refresh_presence();
     }
     fn update(&mut self, _: &UpdateContext<'_>) -> bool {
-        let count = self.history.snapshot().1.len();
-        let dirty = count != self.count;
-        self.count = count;
-        dirty
+        self.refresh_presence()
+    }
+    fn is_animating(&self) -> bool {
+        self.has_history && !self.reduced_motion
+    }
+    fn tick_animation(&mut self, dt: f32) -> bool {
+        if !self.is_animating() || !dt.is_finite() || dt <= 0. {
+            return false;
+        }
+        self.pulse_phase = (self.pulse_phase + dt) % INDICATOR_PULSE_SECONDS;
+        self.pulse_frame += dt;
+        if self.pulse_frame < INDICATOR_FRAME_SECONDS {
+            return false;
+        }
+        self.pulse_frame %= INDICATOR_FRAME_SECONDS;
+        let wave =
+            0.5 - 0.5 * (self.pulse_phase * std::f32::consts::TAU / INDICATOR_PULSE_SECONDS).cos();
+        let alpha = INDICATOR_MIN_ALPHA
+            + (wave * f32::from(INDICATOR_MAX_ALPHA - INDICATOR_MIN_ALPHA)).round() as u8;
+        std::mem::replace(&mut self.glow_alpha, alpha) != alpha
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let r = draw::icon_content_rect(bounds, theme.icon_padding);
-        let x = r.center().x;
-        let y = r.center().y;
-        let k = (r.width.min(r.height) / 20.).max(0.1);
-        let ink = theme.colors.foreground;
-        draw::fill_rounded_rect(
-            canvas,
-            Rect::new(x - 5. * k, y - 7. * k, 10. * k, 12. * k),
-            ink,
-            3. * k,
-        );
-        draw::fill_rounded_rect(
-            canvas,
-            Rect::new(x - 7. * k, y + 3. * k, 14. * k, 2. * k),
-            ink,
-            k,
-        );
-        draw::fill_rounded_rect(canvas, Rect::new(x - k, y + 6. * k, 2. * k, 2. * k), ink, k);
-        if self.count != 0 {
-            draw::fill_rounded_rect(
+        let center = r.center();
+        let k = r.width / 20.;
+        if self.glow_alpha > 0 {
+            let [red, green, blue, _] = CYAN;
+            draw::fill_circle(
                 canvas,
-                Rect::new(x + 4. * k, y - 8. * k, 5. * k, 5. * k),
-                theme.colors.accent,
-                2.5 * k,
+                center,
+                9.4 * k,
+                [red, green, blue, self.glow_alpha / 3],
             );
+            draw::fill_circle(canvas, center, 7.2 * k, [red, green, blue, self.glow_alpha]);
         }
+        let white = [255; 4];
+        draw::fill_rounded_rect(
+            canvas,
+            Rect::new(center.x - 1.7 * k, center.y - 7.5 * k, 3.4 * k, 10.2 * k),
+            white,
+            1.7 * k,
+        );
+        draw::fill_circle(
+            canvas,
+            Point::new(center.x, center.y + 5.6 * k),
+            1.75 * k,
+            white,
+        );
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
         EventResult::Ignored
@@ -126,8 +170,11 @@ struct ExpandedLayout {
 }
 
 impl ExpandedLayout {
-    fn height(&self) -> f32 {
-        (32. + self.title.len() as f32 * 21. + self.body.len() as f32 * 18.).max(CARD_HEIGHT) + 46.
+    fn text(&self) -> ExpandedText<'_> {
+        ExpandedText {
+            title: &self.title,
+            body: &self.body,
+        }
     }
 }
 
@@ -179,18 +226,6 @@ fn wrap(text: &str, width: f32, font: &str, size: f32) -> Vec<String> {
     result
 }
 
-fn received_label(seconds: i64, now: DateTime<Local>) -> Option<String> {
-    let when = DateTime::<Utc>::from_timestamp(seconds, 0)?.with_timezone(&Local);
-    let pattern = if when.date_naive() == now.date_naive() {
-        "%-I:%M %p"
-    } else if when.year() == now.year() {
-        "%b %-d · %-I:%M %p"
-    } else {
-        "%b %-d %Y · %-I:%M %p"
-    };
-    Some(when.format(pattern).to_string())
-}
-
 impl Drawer {
     fn clear_button(bounds: Rect) -> Rect {
         Rect::new(bounds.width - 46., 8., 36., 36.)
@@ -198,16 +233,13 @@ impl Drawer {
     fn card_width(bounds: Rect) -> f32 {
         (bounds.width - 2. * MARGIN - 5.).max(1.)
     }
-    fn text_width(width: f32) -> f32 {
-        (width - CARD_HEIGHT - 23.).max(1.)
-    }
     fn visible_height(bounds: Rect) -> f32 {
         (bounds.height - HEADER).max(0.)
     }
     fn height(&self, key: u64) -> f32 {
         let layout = self.layout.borrow();
         if self.expanded == Some(key) && layout.key == Some(key) {
-            layout.height()
+            layout.text().height()
         } else {
             CARD_HEIGHT
         }
@@ -231,8 +263,8 @@ impl Drawer {
         })
     }
     fn buttons(r: Rect) -> (Rect, Rect) {
-        let x = r.x + CARD_HEIGHT + 12.;
-        let width = ((r.width - CARD_HEIGHT - 32.) / 2.).min(124.);
+        let x = card_ui::text_left(r);
+        let width = ((card_ui::text_width(r.width) - 8.) / 2.).clamp(0., 124.);
         let y = r.y + r.height - 39.;
         (
             Rect::new(x, y, width, 30.),
@@ -241,7 +273,7 @@ impl Drawer {
     }
     fn refresh_layout(&self, bounds: Rect, font: &str) {
         let mut layout = self.layout.borrow_mut();
-        let width = Self::text_width(Self::card_width(bounds));
+        let width = card_ui::text_width(Self::card_width(bounds));
         if layout.key == self.expanded
             && layout.width == width
             && layout.font == font
@@ -257,28 +289,14 @@ impl Drawer {
             ..Default::default()
         };
         if let Some(c) = self.cards.iter().find(|c| Some(c.key) == self.expanded) {
-            layout.title = wrap(&c.summary, width, font, 16.);
-            layout.body = wrap(&c.body, width, font, 13.);
+            let content = CardContent::from(c);
+            layout.title = wrap(content.title(), width, font, TITLE_SIZE);
+            layout.body = wrap(content.body, width, font, BODY_SIZE);
         }
     }
 
     fn render_card(&self, canvas: &mut Pixmap, theme: &ThemeContext, r: Rect, card: &HistoryCard) {
-        let cue = if card.agent_reload {
-            hyprdeck_core::handoff_visual::ORANGE
-        } else {
-            CYAN
-        };
-        draw::fill_rounded_rect(canvas, r, [29, 42, 66, 225], 8.);
-        let icon_r = Rect::new(r.x, r.y, CARD_HEIGHT, CARD_HEIGHT);
-        draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 8.);
-        if card.agent_reload {
-            draw::fill_rounded_rect(
-                canvas,
-                Rect::new(r.x, r.y + 7., 3., CARD_HEIGHT - 14.),
-                cue,
-                1.5,
-            );
-        }
+        let content = CardContent::from(card);
         let key = (
             card.desktop_entry.clone(),
             card.app.clone(),
@@ -288,81 +306,19 @@ impl Drawer {
         if icons.len() >= 64 && !icons.contains_key(&key) {
             icons.clear();
         }
-        let image = icons.entry(key).or_insert_with(|| {
-            icon_utils::load_drawer_app_icon(&card.desktop_entry, &card.app, &card.icon)
-        });
-        let font = &theme.fonts.family;
-        if let Some(icon) = image {
-            let image_size = CARD_HEIGHT - 20.;
-            let factor = image_size / icon.width().max(icon.height()).max(1) as f32;
-            let w = icon.width() as f32 * factor;
-            let h = icon.height() as f32 * factor;
-            let center = icon_r.center();
-            draw::draw_image(
-                canvas,
-                icon,
-                Rect::new(center.x - w / 2., center.y - h / 2., w, h),
-                1.,
-            );
-        } else {
-            let initial = card
-                .app
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .unwrap_or('?');
-            draw::draw_text_centered(
-                canvas,
-                &initial.to_uppercase().to_string(),
-                icon_r,
-                font,
-                25.,
-                cue,
-            );
-        }
-        let x = r.x + CARD_HEIGHT + 12.;
-        let w = Self::text_width(r.width);
-        let app = if card.app.trim().is_empty() {
-            "Application"
-        } else {
-            &card.app
-        };
-        let mut app_w = w;
-        if let Some(label) = card
-            .received_unix
-            .and_then(|time| received_label(time, Local::now()))
-        {
-            let label_width = draw::measure_text_line(&label, font, 11.).ceil();
-            if label_width + 32. < w {
-                app_w = w - label_width - 10.;
-                draw::draw_text(
-                    canvas,
-                    &label,
-                    Rect::new(x + w - label_width, r.y + 6., label_width + 0.5, 16.),
-                    font,
-                    11.,
-                    MUTED,
-                );
-            }
-        }
-        draw::draw_text_ellipsis(
+        let icon = icons.entry(key).or_insert_with(|| content.load_icon());
+        let layout = self.layout.borrow();
+        let expanded = self.expanded == Some(card.key);
+        content.render(
             canvas,
-            &app.replace('\n', " "),
-            Rect::new(x, r.y + 6., app_w, 16.),
-            font,
-            12.,
-            cue,
+            theme,
+            r,
+            icon.as_ref(),
+            expanded.then(|| layout.text()),
+            self.clear_hover.then(|| preview_border(self.pulse_elapsed)),
         );
-        if self.expanded == Some(card.key) {
-            let layout = self.layout.borrow();
-            let mut y = r.y + 25.;
-            for line in &layout.title {
-                draw::draw_text(canvas, line, Rect::new(x, y, w, 21.), font, 16., TEXT);
-                y += 21.;
-            }
-            for line in &layout.body {
-                draw::draw_text(canvas, line, Rect::new(x, y, w, 18.), font, 13., MUTED);
-                y += 18.;
-            }
+        if expanded {
+            let font = &theme.fonts.family;
             let (open, dismiss) = Self::buttons(r);
             let enabled = self.history.can_open(card.key);
             draw::fill_rounded_rect(canvas, dismiss, DISMISS_BUTTON, 5.);
@@ -385,26 +341,6 @@ impl Drawer {
                 13.,
                 if enabled { CYAN } else { [132, 147, 166, 255] },
             );
-        } else {
-            draw::draw_text_ellipsis(
-                canvas,
-                &card.summary.replace('\n', " "),
-                Rect::new(x, r.y + 25., w, 20.),
-                font,
-                15.,
-                TEXT,
-            );
-            draw::draw_text_ellipsis(
-                canvas,
-                &card.body.replace('\n', " "),
-                Rect::new(x, r.y + 47., w, 18.),
-                font,
-                12.,
-                MUTED,
-            );
-        }
-        if self.clear_hover {
-            draw::stroke_rounded_rect(canvas, r, preview_border(self.pulse_elapsed), 8., 2.);
         }
     }
 }
@@ -695,6 +631,75 @@ mod tests {
     }
 
     #[test]
+    fn indicator_is_solid_white_and_only_animates_with_history() {
+        use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
+
+        let mut widget = NotificationWidget::default();
+        let theme = ThemeContext {
+            colors: ColorPalette {
+                background: [0; 4],
+                foreground: [170; 4],
+                accent: [255, 0, 0, 255],
+                urgent: [0; 4],
+                separator: [0; 4],
+            },
+            fonts: FontConfig {
+                family: "DejaVu Sans".into(),
+                size: 13.,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.,
+            opacity: 1.,
+            icon_slot_size: 30.,
+            icon_padding: 3.,
+            verbose_text_padding: 3.,
+            module_styles: ResolvedModuleStyles::default(),
+        };
+        let raster = |widget: &NotificationWidget| {
+            let mut pixmap = Pixmap::new(30, 30).unwrap();
+            widget.render(&mut pixmap, &theme, Rect::new(0., 0., 30., 30.));
+            pixmap
+        };
+        let color_at = |pixmap: &Pixmap, x, y| {
+            let p = pixmap.pixel(x, y).unwrap();
+            [p.red(), p.green(), p.blue(), p.alpha()]
+        };
+        let empty = raster(&widget);
+        assert_eq!(color_at(&empty, 15, 10), [255; 4]);
+        assert_eq!(color_at(&empty, 15, 22), [255; 4]);
+        assert_eq!(color_at(&empty, 20, 15), [0; 4]);
+        assert!(!widget.is_animating());
+        assert!(!widget.tick_animation(1.));
+
+        widget.history = drawer("fixture").history;
+        assert!(widget.refresh_presence());
+        assert!(widget.is_animating());
+        let dim = raster(&widget);
+        assert!(!widget.tick_animation(INDICATOR_FRAME_SECONDS / 2.));
+        assert!(widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
+        let bright = raster(&widget);
+        assert_eq!(color_at(&bright, 15, 10), [255; 4]);
+        assert_eq!(color_at(&bright, 15, 22), [255; 4]);
+        assert!(color_at(&bright, 20, 15)[3] > color_at(&dim, 20, 15)[3]);
+
+        widget.history.dismiss(1);
+        assert!(widget.refresh_presence());
+        assert!(!widget.is_animating());
+        assert_eq!(empty.data(), raster(&widget).data());
+
+        widget.reduced_motion = true;
+        widget.history = drawer("fixture").history;
+        assert!(widget.refresh_presence());
+        assert!(!widget.is_animating());
+        let steady = raster(&widget);
+        assert!(color_at(&steady, 20, 15)[3] > 0);
+        assert!(!widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
+        assert_eq!(steady.data(), raster(&widget).data());
+    }
+
+    #[test]
     fn border_pulse_is_slow_and_remains_visible() {
         assert_eq!(preview_border(0.)[3], 255);
         assert_eq!(preview_border(PULSE_SECONDS / 2.)[3], 155);
@@ -747,7 +752,7 @@ mod tests {
             PopupEventResult::Handled
         ));
         d.refresh_layout(b, "sans-serif");
-        assert!(d.height(1) > b.height && d.max_offset(b) > 700.);
+        assert!(d.height(1) > b.height && d.max_offset(b) > b.height);
         assert_eq!(d.layout.borrow().body.len(), 60);
         d.offset = d.max_offset(b);
         let row = d.rows(b).next().unwrap().0;

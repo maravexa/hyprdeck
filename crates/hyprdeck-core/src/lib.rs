@@ -47,8 +47,7 @@ pub use module::{
 };
 pub use notification::{
     NOTIFICATION_HEIGHT, Notification, NotificationAction, NotificationCenter, NotificationChange,
-    NotificationPlacement, NotificationRequest, notification_placement, render_notification,
-    render_notification_with_icon,
+    NotificationPlacement, NotificationRequest, notification_placement,
 };
 pub use output::OutputState;
 pub use panel::{

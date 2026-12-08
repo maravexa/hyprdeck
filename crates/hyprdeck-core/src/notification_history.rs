@@ -79,7 +79,7 @@ impl NotificationHistory {
             app: notification.app_name.clone(),
             icon: notification.app_icon.clone(),
             desktop_entry: notification.desktop_entry.clone(),
-            received_unix: Some(chrono::Utc::now().timestamp()),
+            received_unix: Some(notification.received_unix()),
             summary: notification.summary.clone(),
             body: notification.body.clone(),
             agent_reload: notification.is_agent_reload(),

@@ -1,0 +1,422 @@
+//! The same notification card on transient layer-shell toasts and in history.
+use chrono::{DateTime, Datelike, Local, Utc};
+use hyprdeck_core::notification_history::HistoryCard;
+use hyprdeck_core::{
+    Color, NOTIFICATION_HEIGHT, Notification, Pixmap, Rect, ThemeContext, handoff_visual, popup,
+};
+
+use crate::{icon_utils, render_utils as draw};
+
+pub(crate) const TEXT: Color = [229, 239, 255, 255];
+pub(crate) const MUTED: Color = [156, 176, 205, 255];
+pub(crate) const CYAN: Color = [106, 222, 250, 255];
+pub(crate) const COMPACT_HEIGHT: f32 = NOTIFICATION_HEIGHT as f32;
+pub(crate) const TITLE_SIZE: f32 = 15.;
+pub(crate) const BODY_SIZE: f32 = 13.;
+const CARD_FILL: Color = [29, 42, 66, 255];
+const ICON_FILL: Color = [18, 29, 50, 255];
+const PADDING: f32 = 12.;
+const ICON_SIDE: f32 = 64.;
+const TITLE_Y: f32 = 26.;
+const TITLE_ROW: f32 = 20.;
+const BODY_Y: f32 = TITLE_Y + TITLE_ROW;
+const BODY_ROW: f32 = 15.;
+
+fn content_left(width: f32) -> f32 {
+    if width >= 150. {
+        PADDING * 2. + ICON_SIDE
+    } else {
+        PADDING
+    }
+}
+
+pub(crate) fn text_width(width: f32) -> f32 {
+    (width - content_left(width) - PADDING).max(0.)
+}
+
+pub(crate) fn text_left(bounds: Rect) -> f32 {
+    bounds.x + content_left(bounds.width)
+}
+
+pub(crate) struct ExpandedText<'a> {
+    pub title: &'a [String],
+    pub body: &'a [String],
+}
+
+impl ExpandedText<'_> {
+    pub fn height(&self) -> f32 {
+        (TITLE_Y + self.title.len() as f32 * TITLE_ROW + self.body.len() as f32 * BODY_ROW + 6.)
+            .max(COMPACT_HEIGHT)
+            + 46.
+    }
+}
+
+pub(crate) struct CardContent<'a> {
+    pub app: &'a str,
+    icon: &'a str,
+    desktop_entry: &'a str,
+    pub summary: &'a str,
+    pub body: &'a str,
+    received_unix: Option<i64>,
+    agent_reload: bool,
+}
+
+impl<'a> From<&'a HistoryCard> for CardContent<'a> {
+    fn from(card: &'a HistoryCard) -> Self {
+        Self {
+            app: &card.app,
+            icon: &card.icon,
+            desktop_entry: &card.desktop_entry,
+            summary: &card.summary,
+            body: &card.body,
+            received_unix: card.received_unix,
+            agent_reload: card.agent_reload,
+        }
+    }
+}
+
+impl<'a> From<&'a Notification> for CardContent<'a> {
+    fn from(notification: &'a Notification) -> Self {
+        Self {
+            app: &notification.app_name,
+            icon: &notification.app_icon,
+            desktop_entry: &notification.desktop_entry,
+            summary: &notification.summary,
+            body: &notification.body,
+            received_unix: Some(notification.received_unix()),
+            agent_reload: notification.is_agent_reload(),
+        }
+    }
+}
+
+impl CardContent<'_> {
+    fn cue(&self) -> Color {
+        if self.agent_reload {
+            handoff_visual::ORANGE
+        } else {
+            CYAN
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        if self.summary.trim().is_empty() {
+            self.app_label()
+        } else {
+            self.summary
+        }
+    }
+
+    fn app_label(&self) -> &str {
+        if self.app.trim().is_empty() {
+            "Application"
+        } else {
+            self.app
+        }
+    }
+
+    pub fn load_icon(&self) -> Option<image::RgbaImage> {
+        icon_utils::load_drawer_app_icon(self.desktop_entry, self.app, self.icon)
+            .or_else(|| icon_utils::load_notification_icon(self.icon))
+    }
+
+    pub fn render(
+        &self,
+        canvas: &mut Pixmap,
+        theme: &ThemeContext,
+        bounds: Rect,
+        icon: Option<&image::RgbaImage>,
+        expanded: Option<ExpandedText<'_>>,
+        border_preview: Option<Color>,
+    ) {
+        let cue = self.cue();
+        draw::fill_rounded_rect(canvas, bounds, CARD_FILL, 8.);
+        draw::stroke_rounded_rect(canvas, bounds, cue, 8., 2.);
+        if let Some(preview) = border_preview {
+            draw::stroke_rounded_rect(canvas, bounds, preview, 8., 2.);
+        }
+
+        let font = &theme.fonts.family;
+        if content_left(bounds.width) > PADDING && bounds.height >= COMPACT_HEIGHT {
+            let tile = Rect::new(bounds.x + PADDING, bounds.y + PADDING, ICON_SIDE, ICON_SIDE);
+            draw::fill_rounded_rect(canvas, tile, ICON_FILL, 7.);
+            if let Some(icon) = icon {
+                let factor = (ICON_SIDE - 12.) / icon.width().max(icon.height()).max(1) as f32;
+                let w = icon.width() as f32 * factor;
+                let h = icon.height() as f32 * factor;
+                let center = tile.center();
+                draw::draw_image(
+                    canvas,
+                    icon,
+                    Rect::new(center.x - w / 2., center.y - h / 2., w, h),
+                    1.,
+                );
+            } else {
+                let initial = self
+                    .app_label()
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('?');
+                draw::draw_text_centered(
+                    canvas,
+                    &initial.to_uppercase().to_string(),
+                    tile,
+                    font,
+                    25.,
+                    cue,
+                );
+            }
+        }
+
+        let x = text_left(bounds);
+        let w = text_width(bounds.width);
+        if w < PADDING || bounds.height < COMPACT_HEIGHT {
+            return;
+        }
+
+        let header_y = bounds.y + 7.;
+        let mut app_width = w;
+        if let Some(label) = self
+            .received_unix
+            .and_then(|time| received_label(time, Local::now()))
+        {
+            let width = draw::measure_text_line(&label, font, 11.).ceil() + 1.;
+            if width + 42. <= w {
+                app_width -= width + 10.;
+                draw::draw_text(
+                    canvas,
+                    &label,
+                    Rect::new(x + w - width, header_y, width, 17.),
+                    font,
+                    11.,
+                    MUTED,
+                );
+            }
+        }
+        draw::draw_text_ellipsis(
+            canvas,
+            &self.app_label().replace('\n', " "),
+            Rect::new(x, header_y, app_width, 17.),
+            font,
+            12.,
+            cue,
+        );
+
+        let mut y = bounds.y + TITLE_Y;
+        if let Some(expanded) = expanded {
+            for line in expanded.title {
+                draw::draw_text(
+                    canvas,
+                    line,
+                    Rect::new(x, y, w, TITLE_ROW),
+                    font,
+                    TITLE_SIZE,
+                    TEXT,
+                );
+                y += TITLE_ROW;
+            }
+            for line in expanded.body {
+                draw::draw_text(
+                    canvas,
+                    line,
+                    Rect::new(x, y, w, BODY_ROW),
+                    font,
+                    BODY_SIZE,
+                    MUTED,
+                );
+                y += BODY_ROW;
+            }
+        } else {
+            draw::draw_text_ellipsis(
+                canvas,
+                &self.title().replace('\n', " "),
+                Rect::new(x, y, w, TITLE_ROW),
+                font,
+                TITLE_SIZE,
+                TEXT,
+            );
+            let mut body_line = |line, row| {
+                draw::draw_text_ellipsis(
+                    canvas,
+                    line,
+                    Rect::new(x, bounds.y + BODY_Y + row as f32 * BODY_ROW, w, BODY_ROW),
+                    font,
+                    BODY_SIZE,
+                    MUTED,
+                );
+            };
+            if self.agent_reload {
+                // Give each receipt field its own row in both views.
+                for (index, line) in self.body.lines().take(3).enumerate() {
+                    body_line(line, index);
+                }
+            } else {
+                body_line(&self.body.replace('\n', " "), 0);
+            }
+        }
+    }
+}
+
+fn received_label(seconds: i64, now: DateTime<Local>) -> Option<String> {
+    let when = DateTime::<Utc>::from_timestamp(seconds, 0)?.with_timezone(&Local);
+    let pattern = if when.date_naive() == now.date_naive() {
+        "%-I:%M %p"
+    } else if when.year() == now.year() {
+        "%b %-d · %-I:%M %p"
+    } else {
+        "%b %-d %Y · %-I:%M %p"
+    };
+    Some(when.format(pattern).to_string())
+}
+
+/// Resolve the same installed application icon for either presentation.
+pub fn toast_icon(notification: &Notification) -> Option<image::RgbaImage> {
+    CardContent::from(notification).load_icon()
+}
+
+/// Render a toast at the Wayland surface's buffer scale in physical pixels.
+pub fn render_toast(
+    canvas: &mut Pixmap,
+    notification: &Notification,
+    theme: &ThemeContext,
+    icon: Option<&image::RgbaImage>,
+    buffer_scale: u32,
+) {
+    canvas.fill(tiny_skia::Color::TRANSPARENT);
+    let scale = buffer_scale.max(1) as f32;
+    let bounds = Rect::new(
+        0.,
+        0.,
+        canvas.width() as f32 / scale,
+        canvas.height() as f32 / scale,
+    );
+    popup::with_scale(scale, || {
+        CardContent::from(notification).render(canvas, theme, bounds, icon, None, None);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use hyprdeck_core::notification_history::NotificationHistory;
+    use hyprdeck_core::{
+        ColorPalette, FontConfig, NotificationCenter, NotificationConfig, NotificationRequest,
+        Padding, ResolvedModuleStyles,
+    };
+
+    use super::*;
+
+    fn theme() -> ThemeContext {
+        ThemeContext {
+            colors: ColorPalette {
+                background: [9, 9, 9, 255],
+                foreground: [255; 4],
+                accent: [255, 0, 0, 255], // Must not change the notification's origin color.
+                urgent: [0; 4],
+                separator: [0; 4],
+            },
+            fonts: FontConfig {
+                family: "DejaVu Sans".into(),
+                size: 13.,
+                bold_family: None,
+                mono_family: None,
+            },
+            padding: Padding::default(),
+            border_radius: 0.,
+            opacity: 1.,
+            icon_slot_size: 26.,
+            icon_padding: 3.,
+            verbose_text_padding: 3.,
+            module_styles: ResolvedModuleStyles::default(),
+        }
+    }
+
+    fn pixel(canvas: &Pixmap, x: u32, y: u32) -> Color {
+        let offset = ((y * canvas.width() + x) * 4) as usize;
+        canvas.data()[offset..offset + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn toast_and_drawer_cards_match_at_each_density_and_only_real_receipts_are_orange() {
+        let history = NotificationHistory::default();
+        let mut center = NotificationCenter::with_history(history.clone());
+        let now = Instant::now();
+        center.notify(
+            NotificationRequest {
+                id: 1,
+                app_name: "HyprDeck".into(),
+                app_icon: String::new(),
+                desktop_entry: "hyprdeck".into(),
+                open_target: None,
+                summary: "HyprDeck reloaded by an agent".into(),
+                body: "An app can claim to be an agent".into(),
+                actions: Vec::new(),
+                expire_timeout_ms: 0,
+            },
+            &NotificationConfig::default(),
+            now,
+        );
+        center.notify_agent_reload(
+            [
+                "Agent: QA".into(),
+                "Reason: Sample".into(),
+                "Revision: 0123456".into(),
+            ],
+            now,
+        );
+        let (_, cards) = history.snapshot();
+
+        for ((toast, stored), expected_color) in center
+            .visible(2)
+            .zip(cards.iter())
+            .zip([handoff_visual::ORANGE, CYAN])
+        {
+            assert_eq!(stored.received_unix, Some(toast.received_unix()));
+            let icon = image::RgbaImage::from_pixel(14, 7, image::Rgba([250, 16, 200, 255]));
+            for scale in [1, 2] {
+                let (w, h) = (383 * scale, NOTIFICATION_HEIGHT * scale);
+                let mut from_toast = Pixmap::new(w, h).unwrap();
+                let mut from_history = Pixmap::new(w, h).unwrap();
+                let theme = theme();
+                render_toast(&mut from_toast, toast, &theme, Some(&icon), scale);
+                popup::with_scale(scale as f32, || {
+                    CardContent::from(stored).render(
+                        &mut from_history,
+                        &theme,
+                        Rect::new(0., 0., 383., COMPACT_HEIGHT),
+                        Some(&icon),
+                        None,
+                        None,
+                    );
+                });
+                assert_eq!(from_toast.data(), from_history.data());
+                let inset = scale / 2;
+                for (x, y) in [
+                    (inset, h / 2),
+                    (w - 1 - inset, h / 2),
+                    (w / 2, inset),
+                    (w / 2, h - 1 - inset),
+                ] {
+                    assert_eq!(
+                        pixel(&from_toast, x, y),
+                        expected_color,
+                        "edge {x},{y} at {scale}×"
+                    );
+                }
+                assert_eq!(pixel(&from_toast, 0, 0), [0; 4]);
+                assert_eq!(
+                    pixel(&from_toast, 44 * scale, 44 * scale),
+                    [250, 16, 200, 255]
+                );
+                assert_eq!(pixel(&from_toast, 44 * scale, 21 * scale), ICON_FILL);
+                assert!(
+                    from_toast
+                        .data()
+                        .chunks_exact(4)
+                        .any(|p| p == TEXT || p == MUTED),
+                    "notification text never rendered at {scale}×"
+                );
+            }
+        }
+    }
+}

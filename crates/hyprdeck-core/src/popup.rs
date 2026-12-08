@@ -109,7 +109,8 @@ pub fn raster_rect(r: Rect) -> Rect {
     Rect::new(r.x * k, r.y * k, r.width * k, r.height * k)
 }
 
-pub(crate) fn with_scale<T>(k: f32, draw: impl FnOnce() -> T) -> T {
+/// Rasterize shared drawing primitives at the given logical-to-physical scale.
+pub fn with_scale<T>(k: f32, draw: impl FnOnce() -> T) -> T {
     struct Restore(f32);
     impl Drop for Restore {
         fn drop(&mut self) {

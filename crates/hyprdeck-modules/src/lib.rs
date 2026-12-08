@@ -6,6 +6,7 @@ pub mod icon_utils;
 pub mod lunar;
 pub mod menu;
 pub mod network;
+pub mod notification_card;
 pub mod notification_drawer;
 pub mod power;
 pub mod quick_controls;

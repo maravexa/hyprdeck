@@ -151,6 +151,16 @@ pub trait PanelModule: Send {
     /// should be scheduled.
     fn update(&mut self, ctx: &UpdateContext<'_>) -> bool;
 
+    /// Request frame ticks only while this module has a visible animation.
+    fn is_animating(&self) -> bool {
+        false
+    }
+
+    /// Advance a visible animation; return true only when a redraw is needed.
+    fn tick_animation(&mut self, _dt: f32) -> bool {
+        false
+    }
+
     /// Signal the active local handoff workspace to relevant visual modules.
     /// This is not an authorization or input path.
     fn set_handoff_workspace(&mut self, _workspace: Option<i32>) -> bool {

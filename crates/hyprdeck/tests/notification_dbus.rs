@@ -69,7 +69,7 @@ async fn private_bus_round_trip() {
         .await
         .unwrap();
         let caps: Vec<String> = proxy.call("GetCapabilities", &()).await.unwrap();
-        assert_eq!(caps, ["body", "persistence"]);
+        assert_eq!(caps, ["body", "persistence", "actions"]);
         let info: (String, String, String, String) =
             proxy.call("GetServerInformation", &()).await.unwrap();
         assert_eq!(info.0, "HyprDeck");

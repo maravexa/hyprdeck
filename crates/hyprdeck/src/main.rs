@@ -368,10 +368,15 @@ impl AppState {
                 .map(|monitor| monitor.name.as_str())?,
             output => output,
         };
-        self.app
-            .outputs
-            .contains_key(target)
+        self.app.outputs.get(target).and_then(|output| {
+            // Avoid showing toast text through the translucent open drawer.
+            // The model keeps its original deadline and its independent history.
+            (!output.panels.iter().any(|panel| {
+                panel.popup.active_module.as_deref()
+                    == Some(hyprdeck_modules::notification_drawer::ID)
+            }))
             .then(|| target.to_owned())
+        })
     }
 
     fn sync_notification_surfaces(

@@ -33,6 +33,8 @@ pub enum PopupEventResult {
     Handled,
     /// Event triggered an action the panel should execute.
     Action(Action),
+    /// Open the app context for a notification history card.
+    OpenNotification(u64),
     /// The popup should close itself (e.g. item was selected).
     Close,
 }

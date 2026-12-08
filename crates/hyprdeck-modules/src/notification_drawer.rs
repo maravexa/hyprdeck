@@ -12,8 +12,8 @@ use hyprdeck_core::{
 use crate::{icon_utils, render_utils as draw};
 
 pub const ID: &str = "notification_history";
-const HEADER: f32 = 76.0;
-const CARD_HEIGHT: f32 = 88.0;
+const HEADER: f32 = 52.0;
+const CARD_HEIGHT: f32 = 76.0;
 const CARD_GAP: f32 = 8.0;
 const MARGIN: f32 = 12.0;
 const TEXT: [u8; 4] = [229, 239, 255, 255];
@@ -89,9 +89,27 @@ impl PanelModule for NotificationWidget {
             history: self.history.clone(),
             revision,
             cards,
-            offset: 0,
+            offset: 0.,
+            expanded: None,
+            layout: RefCell::new(ExpandedLayout::default()),
             icons: RefCell::new(HashMap::new()),
         }))
+    }
+}
+
+#[derive(Default)]
+struct ExpandedLayout {
+    revision: u64,
+    key: Option<u64>,
+    width: f32,
+    font: String,
+    title: Vec<String>,
+    body: Vec<String>,
+}
+
+impl ExpandedLayout {
+    fn height(&self) -> f32 {
+        (32. + self.title.len() as f32 * 21. + self.body.len() as f32 * 18.).max(CARD_HEIGHT) + 46.
     }
 }
 
@@ -99,74 +117,148 @@ struct Drawer {
     history: NotificationHistory,
     revision: u64,
     cards: Arc<Vec<HistoryCard>>,
-    offset: usize,
-    icons: RefCell<HashMap<String, Option<image::RgbaImage>>>,
+    offset: f32,
+    expanded: Option<u64>,
+    icons: RefCell<HashMap<(String, String, String), Option<image::RgbaImage>>>,
+    layout: RefCell<ExpandedLayout>,
+}
+
+fn wrap(text: &str, width: f32, font: &str, size: f32) -> Vec<String> {
+    let mut result = Vec::new();
+    let fits = |s: &str| draw::measure_text_line(s, font, size) <= width;
+    for paragraph in text.split_terminator('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() {
+                let candidate = format!("{line} {word}");
+                if fits(&candidate) {
+                    line = candidate;
+                    continue;
+                }
+                result.push(std::mem::take(&mut line));
+            }
+            if fits(word) {
+                line.push_str(word);
+            } else {
+                for c in word.chars() {
+                    let last = line.len();
+                    line.push(c);
+                    if last != 0 && !fits(&line) {
+                        line.truncate(last);
+                        result.push(std::mem::take(&mut line));
+                        line.push(c);
+                    }
+                }
+            }
+        }
+        result.push(line);
+    }
+    result
 }
 
 impl Drawer {
-    fn slots(bounds: Rect) -> usize {
-        ((bounds.height - HEADER - MARGIN + CARD_GAP) / (CARD_HEIGHT + CARD_GAP)).max(0.) as usize
+    fn close(bounds: Rect) -> Rect {
+        Rect::new(bounds.width - 46., 8., 36., 36.)
     }
-
-    fn card(bounds: Rect, index: usize) -> Rect {
-        Rect::new(
-            MARGIN,
-            HEADER + index as f32 * (CARD_HEIGHT + CARD_GAP),
-            (bounds.width - 2. * MARGIN).max(0.),
-            CARD_HEIGHT,
+    fn card_width(bounds: Rect) -> f32 {
+        (bounds.width - 2. * MARGIN - 5.).max(1.)
+    }
+    fn text_width(width: f32) -> f32 {
+        (width - CARD_HEIGHT - 23.).max(1.)
+    }
+    fn visible_height(bounds: Rect) -> f32 {
+        (bounds.height - HEADER).max(0.)
+    }
+    fn height(&self, key: u64) -> f32 {
+        let layout = self.layout.borrow();
+        if self.expanded == Some(key) && layout.key == Some(key) {
+            layout.height()
+        } else {
+            CARD_HEIGHT
+        }
+    }
+    fn max_offset(&self, bounds: Rect) -> f32 {
+        let total = 2. * MARGIN
+            + self
+                .cards
+                .iter()
+                .map(|c| self.height(c.key) + CARD_GAP)
+                .sum::<f32>();
+        (total - CARD_GAP - Self::visible_height(bounds)).max(0.)
+    }
+    fn rows(&self, bounds: Rect) -> impl Iterator<Item = (Rect, &HistoryCard)> {
+        let mut y = MARGIN - self.offset.min(self.max_offset(bounds));
+        self.cards.iter().map(move |c| {
+            let h = self.height(c.key);
+            let r = Rect::new(MARGIN, y, Self::card_width(bounds), h);
+            y += h + CARD_GAP;
+            (r, c)
+        })
+    }
+    fn buttons(r: Rect) -> (Rect, Rect) {
+        let x = r.x + CARD_HEIGHT + 12.;
+        let width = ((r.width - CARD_HEIGHT - 32.) / 2.).min(124.);
+        let y = r.y + r.height - 39.;
+        (
+            Rect::new(x, y, width, 30.),
+            Rect::new(x + width + 8., y, width, 30.),
         )
     }
-
-    fn close(bounds: Rect) -> Rect {
-        Rect::new(bounds.width - 48., MARGIN, 36., 34.)
+    fn refresh_layout(&self, bounds: Rect, font: &str) {
+        let mut layout = self.layout.borrow_mut();
+        let width = Self::text_width(Self::card_width(bounds));
+        if layout.key == self.expanded
+            && layout.width == width
+            && layout.font == font
+            && layout.revision == self.revision
+        {
+            return;
+        }
+        *layout = ExpandedLayout {
+            key: self.expanded,
+            revision: self.revision,
+            width,
+            font: font.to_owned(),
+            ..Default::default()
+        };
+        if let Some(c) = self.cards.iter().find(|c| Some(c.key) == self.expanded) {
+            layout.title = wrap(&c.summary, width, font, 16.);
+            layout.body = wrap(&c.body, width, font, 13.);
+        }
     }
 
-    fn dismiss(bounds: Rect, index: usize) -> Rect {
-        let card = Self::card(bounds, index);
-        Rect::new(card.x + card.width - 36., card.y + 8., 30., 30.)
-    }
-
-    fn scroll(&mut self, amount: i32, bounds: Rect) {
-        self.offset = self
-            .offset
-            .saturating_add_signed(amount as isize)
-            .min(self.cards.len().saturating_sub(Self::slots(bounds).max(1)));
-    }
-
-    fn render_card(
-        &self,
-        canvas: &mut Pixmap,
-        theme: &ThemeContext,
-        bounds: Rect,
-        slot: usize,
-        card: &HistoryCard,
-    ) {
-        let r = Self::card(bounds, slot);
+    fn render_card(&self, canvas: &mut Pixmap, theme: &ThemeContext, r: Rect, card: &HistoryCard) {
         let cue = if card.agent_reload {
             hyprdeck_core::handoff_visual::ORANGE
         } else {
             CYAN
         };
-        draw::fill_rounded_rect(canvas, r, [29, 42, 66, 225], 9.);
+        draw::fill_rounded_rect(canvas, r, [29, 42, 66, 225], 8.);
+        let icon_r = Rect::new(r.x, r.y, CARD_HEIGHT, CARD_HEIGHT);
+        draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 8.);
         if card.agent_reload {
             draw::fill_rounded_rect(
                 canvas,
-                Rect::new(r.x, r.y + 6., 3., r.height - 12.),
+                Rect::new(r.x, r.y + 7., 3., CARD_HEIGHT - 14.),
                 cue,
                 1.5,
             );
         }
-        let icon_r = Rect::new(r.x + 12., r.y + 12., 38., 38.);
-        draw::fill_rounded_rect(canvas, icon_r, [18, 29, 50, 250], 6.);
+        let key = (
+            card.desktop_entry.clone(),
+            card.app.clone(),
+            card.icon.clone(),
+        );
         let mut icons = self.icons.borrow_mut();
-        if icons.len() >= 64 && !icons.contains_key(&card.icon) {
+        if icons.len() >= 64 && !icons.contains_key(&key) {
             icons.clear();
         }
-        if let Some(icon) = icons
-            .entry(card.icon.clone())
-            .or_insert_with(|| icon_utils::load_notification_icon(&card.icon))
-        {
-            draw::draw_image(canvas, icon, icon_r.inset(4., 4., 4., 4.), 1.);
+        let image = icons.entry(key).or_insert_with(|| {
+            icon_utils::load_drawer_app_icon(&card.desktop_entry, &card.app, &card.icon)
+        });
+        let font = &theme.fonts.family;
+        if let Some(icon) = image {
+            draw::draw_image(canvas, icon, icon_r.inset(10., 10., 10., 10.), 1.);
         } else {
             let initial = card
                 .app
@@ -177,14 +269,13 @@ impl Drawer {
                 canvas,
                 &initial.to_uppercase().to_string(),
                 icon_r,
-                &theme.fonts.family,
-                16.,
+                font,
+                25.,
                 cue,
             );
         }
-        let x = r.x + 61.;
-        let w = (r.width - 105.).max(1.);
-        let font = &theme.fonts.family;
+        let x = r.x + CARD_HEIGHT + 12.;
+        let w = Self::text_width(r.width);
         let app = if card.app.trim().is_empty() {
             "Application"
         } else {
@@ -193,40 +284,62 @@ impl Drawer {
         draw::draw_text_ellipsis(
             canvas,
             &app.replace('\n', " "),
-            Rect::new(x, r.y + 8., w, 17.),
+            Rect::new(x, r.y + 6., w, 16.),
             font,
             12.,
             cue,
         );
-        draw::draw_text_ellipsis(
-            canvas,
-            &card.summary.replace('\n', " "),
-            Rect::new(x, r.y + 26., w, 21.),
-            font,
-            16.,
-            TEXT,
-        );
-        let (max_lines, first_line, line_height, font_size) = if card.agent_reload {
-            (3, 48., 13., 11.)
+        if self.expanded == Some(card.key) {
+            let layout = self.layout.borrow();
+            let mut y = r.y + 25.;
+            for line in &layout.title {
+                draw::draw_text(canvas, line, Rect::new(x, y, w, 21.), font, 16., TEXT);
+                y += 21.;
+            }
+            for line in &layout.body {
+                draw::draw_text(canvas, line, Rect::new(x, y, w, 18.), font, 13., MUTED);
+                y += 18.;
+            }
+            let (dismiss, open) = Self::buttons(r);
+            let enabled = self.history.can_open(card.key);
+            draw::fill_rounded_rect(canvas, dismiss, [41, 58, 87, 255], 5.);
+            draw::fill_rounded_rect(
+                canvas,
+                open,
+                if enabled {
+                    [27, 78, 105, 255]
+                } else {
+                    [40, 47, 63, 255]
+                },
+                5.,
+            );
+            draw::draw_text_centered(canvas, "×  Dismiss", dismiss, font, 13., TEXT);
+            draw::draw_text_centered(
+                canvas,
+                "Open",
+                open,
+                font,
+                13.,
+                if enabled { CYAN } else { [132, 147, 166, 255] },
+            );
         } else {
-            (2, 51., 16., 12.)
-        };
-        for (index, line) in card.body.lines().take(max_lines).enumerate() {
             draw::draw_text_ellipsis(
                 canvas,
-                line,
-                Rect::new(
-                    x,
-                    r.y + first_line + index as f32 * line_height,
-                    w,
-                    line_height,
-                ),
+                &card.summary.replace('\n', " "),
+                Rect::new(x, r.y + 25., w, 20.),
                 font,
-                font_size,
+                15.,
+                TEXT,
+            );
+            draw::draw_text_ellipsis(
+                canvas,
+                &card.body.replace('\n', " "),
+                Rect::new(x, r.y + 47., w, 18.),
+                font,
+                12.,
                 MUTED,
             );
         }
-        draw::draw_text_centered(canvas, "×", Self::dismiss(bounds, slot), font, 20., MUTED);
     }
 }
 
@@ -239,60 +352,77 @@ impl PopupContent for Drawer {
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         canvas.fill(tiny_skia::Color::TRANSPARENT);
-        draw::fill_rounded_rect(canvas, bounds, [11, 21, 43, 235], 12.);
+        draw::fill_rounded_rect(canvas, bounds, [11, 21, 43, 235], 0.);
         let font = &theme.fonts.family;
+        let title_width = (bounds.width - 90.).clamp(1., 188.);
+        let title = "Notifications";
         draw::draw_text_ellipsis(
             canvas,
-            "Notifications",
-            Rect::new(16., 13., (bounds.width - 68.).max(1.), 32.),
+            title,
+            Rect::new(16., 8., title_width, 36.),
             font,
-            23.,
+            22.,
             TEXT,
         );
+        let count_x = 16. + draw::measure_text_line(title, font, 22.).min(title_width) + 14.;
         draw::draw_text(
             canvas,
-            &format!("{} saved", self.cards.len()),
-            Rect::new(17., 46., 172., 19.),
+            &self.cards.len().to_string(),
+            Rect::new(count_x, 8., 44., 36.),
             font,
-            13.,
+            15.,
             MUTED,
         );
         draw::draw_text_centered(canvas, "×", Self::close(bounds), font, 23., CYAN);
-        let slots = Self::slots(bounds);
-        let first = self
-            .offset
-            .min(self.cards.len().saturating_sub(slots.max(1)));
-        if self.cards.is_empty() && bounds.height >= HEADER + 42. {
+        if bounds.width < 150. || Self::visible_height(bounds) <= 0. {
+            return;
+        }
+        self.refresh_layout(bounds, font);
+        let scale = hyprdeck_core::popup::raster_scale();
+        let header_px = (HEADER * scale).round() as u32;
+        let Some(mut list) = Pixmap::new(canvas.width(), canvas.height().saturating_sub(header_px))
+        else {
+            return;
+        };
+        if self.cards.is_empty() {
             draw::draw_text_centered(
-                canvas,
+                &mut list,
                 "No notifications",
-                Rect::new(0., HEADER + 20., bounds.width, 28.),
+                Rect::new(0., 20., bounds.width, 28.),
                 font,
                 16.,
                 MUTED,
             );
         }
-        for (slot, card) in self.cards.iter().skip(first).take(slots).enumerate() {
-            if bounds.width >= 110. {
-                self.render_card(canvas, theme, bounds, slot, card);
+        for (r, card) in self.rows(bounds) {
+            if r.y < Self::visible_height(bounds) && r.y + r.height > 0. {
+                self.render_card(&mut list, theme, r, card);
             }
         }
-        if self.cards.len() > slots && slots != 0 {
-            let available = bounds.height - HEADER - MARGIN;
-            let h = (available * slots as f32 / self.cards.len() as f32).max(16.);
-            let progress = first as f32 / (self.cards.len() - slots) as f32;
+        let max = self.max_offset(bounds);
+        if max > 0. {
+            let h = Self::visible_height(bounds);
+            let thumb = (h * h / (max + h)).clamp(1., h);
             draw::fill_rounded_rect(
-                canvas,
+                &mut list,
                 Rect::new(
                     bounds.width - 6.,
-                    HEADER + (available - h) * progress,
+                    (h - thumb) * (self.offset / max).min(1.),
                     3.,
-                    h,
+                    thumb,
                 ),
                 [87, 143, 172, 210],
                 1.5,
             );
         }
+        canvas.draw_pixmap(
+            0,
+            header_px as i32,
+            list.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
 
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
@@ -302,25 +432,53 @@ impl PopupContent for Drawer {
                 y,
                 button: MouseButton::Left,
             } => {
-                let point = Point::new(x, y);
-                if Self::close(bounds).contains(point) {
+                if Self::close(bounds).contains(Point::new(x, y)) {
                     return PopupEventResult::Close;
                 }
-                let slots = Self::slots(bounds);
-                let first = self
-                    .offset
-                    .min(self.cards.len().saturating_sub(slots.max(1)));
-                for (slot, card) in self.cards.iter().skip(first).take(slots).enumerate() {
-                    if bounds.width >= 110. && Self::dismiss(bounds, slot).contains(point) {
-                        self.history.dismiss(card.key);
+                if y < HEADER || bounds.width < 150. {
+                    return PopupEventResult::Ignored;
+                }
+                let point = Point::new(x, y - HEADER);
+                let Some((r, key)) = self
+                    .rows(bounds)
+                    .find(|(r, _)| r.contains(point))
+                    .map(|(r, c)| (r, c.key))
+                else {
+                    return PopupEventResult::Ignored;
+                };
+                if self.expanded == Some(key) {
+                    let (dismiss, open) = Self::buttons(r);
+                    if dismiss.contains(point) {
+                        self.history.dismiss(key);
+                        self.expanded = None;
                         self.update();
                         return PopupEventResult::Handled;
                     }
+                    if open.contains(point) {
+                        return if self.history.can_open(key) {
+                            PopupEventResult::OpenNotification(key)
+                        } else {
+                            PopupEventResult::Handled
+                        };
+                    }
+                    self.expanded = None;
+                } else {
+                    // Keep the newly expanded card in view, including on small outputs.
+                    self.offset = (MARGIN
+                        + self
+                            .cards
+                            .iter()
+                            .take_while(|c| c.key != key)
+                            .map(|_| CARD_HEIGHT + CARD_GAP)
+                            .sum::<f32>()
+                        - MARGIN)
+                        .max(0.);
+                    self.expanded = Some(key);
                 }
-                PopupEventResult::Ignored
+                PopupEventResult::Handled
             }
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
-                self.scroll(if dy > 0. { 1 } else { -1 }, bounds);
+                self.offset = (self.offset + dy.signum() * 48.).clamp(0., self.max_offset(bounds));
                 PopupEventResult::Handled
             }
             InputEvent::KeyPress {
@@ -330,16 +488,14 @@ impl PopupContent for Drawer {
                 let InputEvent::KeyPress { key, .. } = *event else {
                     unreachable!()
                 };
-                let step = Self::slots(bounds).max(1) as i32;
-                self.scroll(
-                    match key {
-                        0xff55 => -step,
-                        0xff56 => step,
-                        0xff52 => -1,
-                        _ => 1,
-                    },
-                    bounds,
-                );
+                let page = Self::visible_height(bounds) - 20.;
+                let step = match key {
+                    0xff55 => -page,
+                    0xff56 => page,
+                    0xff52 => -48.,
+                    _ => 48.,
+                };
+                self.offset = (self.offset + step).clamp(0., self.max_offset(bounds));
                 PopupEventResult::Handled
             }
             _ => PopupEventResult::Ignored,
@@ -353,6 +509,80 @@ impl PopupContent for Drawer {
         }
         self.revision = revision;
         self.cards = cards;
+        if !self.cards.iter().any(|c| Some(c.key) == self.expanded) {
+            self.expanded = None;
+        }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawer(text: &str) -> Drawer {
+        let history = NotificationHistory::restore(vec![HistoryCard {
+            key: 1,
+            app: "Fixture".into(),
+            icon: String::new(),
+            desktop_entry: String::new(),
+            summary: "Notification detail".into(),
+            body: text.into(),
+            agent_reload: false,
+        }]);
+        let mut widget = NotificationWidget::default();
+        widget.connect_notification_history(&history);
+        let (revision, cards) = history.snapshot();
+        Drawer {
+            history,
+            revision,
+            cards,
+            offset: 0.,
+            expanded: None,
+            icons: RefCell::default(),
+            layout: RefCell::default(),
+        }
+    }
+
+    fn click(drawer: &mut Drawer, bounds: Rect, x: f32, y: f32) -> PopupEventResult {
+        drawer.handle_event(
+            &InputEvent::MousePress {
+                x,
+                y,
+                button: MouseButton::Left,
+            },
+            bounds,
+        )
+    }
+
+    #[test]
+    fn expanded_text_wraps_and_long_cards_scroll() {
+        let token = "λ".repeat(170);
+        let wrapped = wrap(&format!("row one\n\n{token}"), 100., "sans-serif", 13.);
+        assert_eq!(&wrapped[..2], &["row one", ""]);
+        assert_eq!(wrapped[2..].concat(), token);
+        let mut d = drawer(&"A line of detail.\n".repeat(80));
+        let b = Rect::new(0., 0., 412., 400.);
+        assert!(matches!(
+            click(&mut d, b, 128., 80.),
+            PopupEventResult::Handled
+        ));
+        d.refresh_layout(b, "sans-serif");
+        assert!(d.height(1) > b.height && d.max_offset(b) > 1000.);
+        assert_eq!(d.layout.borrow().body.len(), 80);
+        d.offset = d.max_offset(b);
+        let row = d.rows(b).next().unwrap().0;
+        let (dismiss, open) = Drawer::buttons(row);
+        assert!(open.y + HEADER < b.height);
+        assert!(matches!(
+            click(&mut d, b, open.x + 1., open.y + HEADER + 1.),
+            PopupEventResult::Handled
+        ));
+        assert_eq!(d.cards.len(), 1);
+        assert!(matches!(
+            click(&mut d, b, dismiss.x + 1., dismiss.y + HEADER + 1.),
+            PopupEventResult::Handled
+        ));
+        assert!(d.cards.is_empty());
     }
 }

@@ -123,10 +123,13 @@ dismissing entries.
 
 The drawer keeps up to 256 recent cards. Toast timeouts and an application's
 `CloseNotification` close the toast only; explicitly dismissing a drawer
-card removes it from history too. Installed theme icon names can appear on
-cards and toasts; unknown icons, file paths and URLs use app initials instead.
-The drawer presents plain text and does not add actions that applications
-did not supply.
+card removes it from history too. The drawer runs along the right edge
+between the bars and uses the taskbar's application icon lookup. Click a
+card to show all of its saved text, then choose **Dismiss** or **Open**.
+Open uses the application's own default notification action when available,
+or switches to a single verified sender window. It is disabled when neither
+is available, including for cards restored after a restart. The drawer never
+runs a command or opens a link from the notification text.
 
 History is stored only on this machine with private permissions under
 `$XDG_STATE_HOME/hyprdeck-notification-history/` (defaulting to

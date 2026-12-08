@@ -112,6 +112,22 @@ pub fn load_window_icon(class: &str, size: u16) -> Option<image::RgbaImage> {
         .find_map(|entry| load_icon_name_or_path(&entry.icon, size))
 }
 
+/// Resolve a notification through the same desktop-entry lookup as the taskbar.
+pub fn load_drawer_app_icon(
+    desktop_entry: &str,
+    app: &str,
+    fallback: &str,
+) -> Option<image::RgbaImage> {
+    [desktop_entry, app, fallback]
+        .into_iter()
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty() && !name.contains(['/', '\\']) && *name != "." && *name != ".."
+        })
+        .map(|name| name.strip_suffix(".desktop").unwrap_or(name))
+        .find_map(|name| load_window_icon(name, 256))
+}
+
 /// Resolve an application label only from an exact desktop-entry alias.
 pub fn window_app_name(class: &str) -> Option<&'static str> {
     desktop_app_name(desktop_icons(), class)

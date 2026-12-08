@@ -534,7 +534,24 @@ impl AppState {
                 ),
             };
             let w = (size.width.ceil() as u32).clamp(1, max_width);
-            let h = (size.height.ceil() as u32).clamp(1, max_height);
+            let h = if module_id == hyprdeck_modules::notification_drawer::ID
+                && panel.edge == Edge::Top
+            {
+                let bottom = output
+                    .panels
+                    .iter()
+                    .filter(|p| p.edge == Edge::Bottom)
+                    .map(|p| p.surface_height)
+                    .max()
+                    .unwrap_or(0);
+                output
+                    .height
+                    .saturating_sub(panel.surface_height)
+                    .saturating_sub(bottom)
+                    .max(1)
+            } else {
+                (size.height.ceil() as u32).clamp(1, max_height)
+            };
             (
                 w,
                 h,
@@ -583,7 +600,7 @@ impl AppState {
         match edge {
             Edge::Top if history_drawer => {
                 layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-                layer.set_margin(panel_h as i32 + 4, 8, 0, 0);
+                layer.set_margin(panel_h as i32, 0, 0, 0);
             }
             Edge::Top => {
                 layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -823,6 +840,7 @@ impl AppState {
                     }
                 });
             }
+            Some(PopupEventResult::OpenNotification(_key)) => {}
             Some(PopupEventResult::Close) => panel.popup.close(),
             Some(PopupEventResult::Handled | PopupEventResult::Ignored) | None => {}
         }

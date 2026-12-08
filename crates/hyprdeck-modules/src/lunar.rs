@@ -443,6 +443,7 @@ impl PanelModule for LunarModule {
             .as_ref()
             .and_then(|o| o.track(chrono::Utc::now().timestamp()));
         Some(Box::new(LunarPopup {
+            expanded: false,
             observer,
             track,
             phase_fraction,
@@ -520,6 +521,7 @@ impl PanelModule for LunarModule {
 
 /// Popup content for the lunar module — shows canvas-drawn moon, body name, and illumination.
 pub struct LunarPopup {
+    expanded: bool,
     observer: Option<Observer>,
     track: Option<local_sky::Track>,
     phase_fraction: f64,
@@ -531,7 +533,7 @@ pub struct LunarPopup {
 impl PopupContent for LunarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
         if self.observer.is_some() {
-            Size::new(348., 208.)
+            Size::new(348., if self.expanded { 265. } else { 205. })
         } else {
             Size::new(220., 180.)
         }
@@ -593,8 +595,8 @@ impl PopupContent for LunarPopup {
         render_utils::draw_text_centered(canvas, &illum_text, illum_rect, font, 13.0, dim2);
     }
 
-    fn handle_event(&mut self, _event: &InputEvent, _bounds: Rect) -> PopupEventResult {
-        PopupEventResult::Ignored
+    fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
+        self.handle_sky_event(event, bounds)
     }
 
     fn update(&mut self) -> bool {
@@ -756,6 +758,60 @@ mod tests {
                 hits.iter().all(|n| *n > 45),
                 "both charts must paint; hits={hits:?}"
             );
+        }
+    }
+
+    #[test]
+    fn disclosure_grows_in_place_and_paints_only_when_open_at_each_scale() {
+        use hyprdeck_core::{MouseButton, PopupState};
+        let theme = test_theme();
+        let mut popup = PopupState::new();
+        // Mimic Time Details: the child uses the shared device scale directly,
+        // not the additional standalone popup presentation zoom.
+        popup.content = LunarModule::new(LunarConfig::default()).popup_content();
+        let measure = |p: &PopupState| p.content.as_ref().unwrap().desired_size(&theme).height;
+        let click = InputEvent::MousePress {
+            x: 328.,
+            y: 197.,
+            button: MouseButton::Left,
+        };
+        let outside = InputEvent::MousePress {
+            x: 245.,
+            y: 197.,
+            button: MouseButton::Left,
+        };
+        for scale in [1, 2] {
+            popup.set_buffer_scale(scale);
+            for expanded in [false, true, false] {
+                assert_eq!(measure(&popup), if expanded { 265. } else { 205. });
+                let b = Rect::new(13., 10., 376., measure(&popup));
+                let raster_width = 402 * scale as u32;
+                let mut pixmap = Pixmap::new(raster_width, 286 * scale as u32).unwrap();
+                popup.dirty = true;
+                popup.render(&mut pixmap, &theme, b);
+                let painted_below = pixmap
+                    .pixels()
+                    .chunks_exact(raster_width as usize)
+                    .skip(218 * scale as usize)
+                    .filter(|row| row.iter().any(|px| px.alpha() > 0))
+                    .count();
+                assert_eq!(painted_below > 0, expanded);
+                // The same logical click works regardless of buffer scale or offset.
+                if !expanded && measure(&popup) == 205. {
+                    assert!(matches!(
+                        popup.handle_event(&outside, b),
+                        Some(PopupEventResult::Ignored)
+                    ));
+                }
+                assert!(matches!(
+                    popup.handle_event(&click, b),
+                    Some(PopupEventResult::Handled)
+                ));
+            }
+            assert!(matches!(
+                popup.handle_event(&click, Rect::new(13., 10., 376., 265.)),
+                Some(PopupEventResult::Handled)
+            ));
         }
     }
 

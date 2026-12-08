@@ -69,11 +69,11 @@ between differently scaled outputs does not change the logical dimensions of a d
 ## Lunar sky chart
 
 The expanded Earth Moon widget shows the Moon's altitude and compass direction.
-The sky chart is north-up: the rim is the local horizon, the centre is directly
-overhead, and the marker shows the Moon now if it is up. The adjacent altitude
-chart includes time below the horizon: six hours back through eighteen ahead.
-Both refresh each minute without location services or network access. This is
-the Moon's centre relative to a level horizon, not a weather or terrain forecast.
+The elevation diagram places the current Moon marker above or below the
+horizontal line according to its local altitude; the shaded half is not Earth's
+night side. The adjacent altitude chart covers six hours back and eighteen
+hours ahead. Both refresh each minute without network or location services.
+Expand the card for the geometric horizon and visibility notes.
 Other celestial bodies retain the phase-only view.
 
 Rochester, NY is the default city. To change it, set both coordinates under

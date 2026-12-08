@@ -344,11 +344,16 @@ impl AppState {
                 true
             }
             NotificationCommand::Close(id) => {
-                self.notification_history.revoke_open(id)
-                    | self.notification_center.close(id).is_some()
+                self.notification_history.revoke_open(id);
+                self.notification_center.close(id).is_some()
+            }
+            NotificationCommand::FoundWindow(target) => {
+                self.notification_history.set_open_window(target);
+                false
             }
             NotificationCommand::SenderGone(sender) => {
-                self.notification_history.forget_sender(&sender)
+                self.notification_history.forget_sender(&sender);
+                false
             }
         }
     }
@@ -2033,12 +2038,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Some(message) = handoff_rx.recv() => app_state.receive_handoff(message, &qh),
 
             command = notification_rx.recv(), if notification_service_active => {
-                if let Some(command) = command
-                    && app_state.process_notification(command) {
-                        let state = hypr_state.read().await;
-                        app_state.app.tick_modules(chrono::Local::now(), &state);
+                if let Some(command) = command {
+                    let toasts_changed = app_state.process_notification(command);
+                    let state = hypr_state.read().await;
+                    app_state.app.tick_modules(chrono::Local::now(), &state);
+                    if toasts_changed {
                         app_state.sync_notification_surfaces(&state, &qh, true);
                     }
+                }
             }
 
             // Wayland compositor events

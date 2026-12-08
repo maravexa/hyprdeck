@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::Notification;
+use crate::notification::NotificationOpenTarget;
 
 pub const HISTORY_LIMIT: usize = 256;
 
@@ -13,6 +14,8 @@ pub struct HistoryCard {
     pub key: u64,
     pub app: String,
     pub icon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desktop_entry: String,
     pub summary: String,
     pub body: String,
     pub agent_reload: bool,
@@ -25,6 +28,8 @@ struct State {
     cards: Arc<Vec<HistoryCard>>,
     // D-Bus IDs only belong to the current daemon lifetime.
     active_keys: HashMap<u32, u64>,
+    // Origins are never serialized; only the live daemon can invoke a callback.
+    open_targets: HashMap<u64, NotificationOpenTarget>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -70,6 +75,7 @@ impl NotificationHistory {
             key,
             app: notification.app_name.clone(),
             icon: notification.app_icon.clone(),
+            desktop_entry: notification.desktop_entry.clone(),
             summary: notification.summary.clone(),
             body: notification.body.clone(),
             agent_reload: notification.is_agent_reload(),
@@ -83,8 +89,13 @@ impl NotificationHistory {
         };
         if let Some(evicted) = evicted {
             state.active_keys.retain(|_, key| *key != evicted);
+            state.open_targets.remove(&evicted);
         }
         state.active_keys.insert(id, key);
+        state.open_targets.retain(|_, target| target.id != id);
+        if let Some(target) = &notification.open_target {
+            state.open_targets.insert(key, target.clone());
+        }
         state.revision = state.revision.wrapping_add(1);
     }
 
@@ -94,8 +105,81 @@ impl NotificationHistory {
             return false;
         };
         Arc::make_mut(&mut state.cards).remove(index);
+        state.open_targets.remove(&key);
         state.revision = state.revision.wrapping_add(1);
         true
+    }
+
+    /// Test Open eligibility without making a compositor or D-Bus call.
+    pub fn can_open(&self, key: u64) -> bool {
+        let state = self.0.lock().expect("notification history lock");
+        state.open_targets.contains_key(&key)
+    }
+
+    /// Check eligibility against current compositor windows when available.
+    pub fn can_open_in(&self, key: u64, windows: &[crate::ipc::WindowInfo]) -> bool {
+        let state = self.0.lock().expect("notification history lock");
+        state.open_targets.get(&key).is_some_and(|target| {
+            target.default_action
+                || target.window.as_ref().is_some_and(|target_window| {
+                    windows.iter().any(|window| {
+                        window.address == target_window.address && window.workspace_id >= 0
+                    })
+                })
+        })
+    }
+
+    /// Disable fallback for a closed window, retaining any live app callback.
+    pub fn reconcile_open_windows(&self, windows: &[crate::ipc::WindowInfo]) -> bool {
+        let mut state = self.0.lock().expect("notification history lock");
+        if state.open_targets.is_empty() {
+            return false;
+        }
+        let addresses: std::collections::HashSet<_> = windows
+            .iter()
+            .filter(|window| window.workspace_id >= 0)
+            .map(|window| window.address.as_str())
+            .collect();
+        let mut changed = false;
+        state.open_targets.retain(|_, target| {
+            if target
+                .window
+                .as_ref()
+                .is_some_and(|window| !addresses.contains(window.address.as_str()))
+            {
+                target.window = None;
+                changed = true;
+            }
+            target.default_action || target.window.is_some()
+        });
+        if changed {
+            state.revision = state.revision.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub fn open_target(&self, key: u64) -> Option<NotificationOpenTarget> {
+        let state = self.0.lock().expect("notification history lock");
+        state.open_targets.get(&key).cloned()
+    }
+
+    pub fn revoke_open(&self, id: u32) -> bool {
+        self.remove_open_targets(|target| target.id == id)
+    }
+
+    pub fn forget_sender(&self, sender: &str) -> bool {
+        self.remove_open_targets(|target| target.sender == sender)
+    }
+
+    fn remove_open_targets(&self, remove: impl Fn(&NotificationOpenTarget) -> bool) -> bool {
+        let mut state = self.0.lock().expect("notification history lock");
+        let previous = state.open_targets.len();
+        state.open_targets.retain(|_, target| !remove(target));
+        let changed = previous != state.open_targets.len();
+        if changed {
+            state.revision = state.revision.wrapping_add(1);
+        }
+        changed
     }
 
     pub(crate) fn forget_toast(&self, id: u32) {
@@ -119,6 +203,9 @@ impl HistoryCard {
     fn sanitize(&mut self) {
         self.app = plain(&self.app, 96);
         self.icon = plain(&self.icon, 96);
+        if !valid_desktop_entry(&self.desktop_entry) {
+            self.desktop_entry.clear();
+        }
         self.summary = plain(&self.summary, 240);
         self.body = plain(&self.body, 1_200);
     }
@@ -129,4 +216,14 @@ fn plain(text: &str, limit: usize) -> String {
         .take(limit)
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect()
+}
+
+/// Desktop entry hints are identifiers, never file paths, commands, or URLs.
+pub fn valid_desktop_entry(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }

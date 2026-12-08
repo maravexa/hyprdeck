@@ -16,12 +16,31 @@ pub struct NotificationAction {
     pub label: String,
 }
 
+/// Authenticated, daemon-lifetime metadata for a notification Open action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationOpenTarget {
+    pub id: u32,
+    pub sender: String,
+    pub generation: u64,
+    pub default_action: bool,
+    pub window: Option<NotificationWindow>,
+}
+
+/// A compositor window uniquely associated with the D-Bus peer's process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationWindow {
+    pub address: String,
+    pub pid: u32,
+}
+
 /// A request received from the desktop-notification D-Bus service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRequest {
     pub id: u32,
     pub app_name: String,
     pub app_icon: String,
+    pub desktop_entry: String,
+    pub open_target: Option<NotificationOpenTarget>,
     pub summary: String,
     pub body: String,
     pub actions: Vec<NotificationAction>,
@@ -35,6 +54,8 @@ pub struct Notification {
     pub id: u32,
     pub app_name: String,
     pub app_icon: String,
+    pub desktop_entry: String,
+    pub open_target: Option<NotificationOpenTarget>,
     pub summary: String,
     pub body: String,
     pub actions: Vec<NotificationAction>,
@@ -57,6 +78,8 @@ impl Notification {
             id: request.id,
             app_name: request.app_name,
             app_icon: request.app_icon,
+            desktop_entry: request.desktop_entry,
+            open_target: request.open_target,
             summary: request.summary,
             body: request.body,
             actions: request.actions,
@@ -144,6 +167,8 @@ impl NotificationCenter {
             id: 0,
             app_name: "HyprDeck".into(),
             app_icon: String::new(),
+            desktop_entry: String::new(),
+            open_target: None,
             summary: "HyprDeck reloaded by an agent".into(),
             body: display_lines
                 .into_iter()
@@ -399,6 +424,8 @@ mod tests {
             id,
             app_name: "app".into(),
             app_icon: String::new(),
+            desktop_entry: String::new(),
+            open_target: None,
             summary: "summary".into(),
             body: "body".into(),
             actions: vec![NotificationAction {

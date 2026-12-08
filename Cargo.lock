@@ -774,6 +774,7 @@ dependencies = [
  "assert_cmd",
  "chrono",
  "clap",
+ "futures-util",
  "hyprdeck-core",
  "hyprdeck-modules",
  "hyprdeck-themes",

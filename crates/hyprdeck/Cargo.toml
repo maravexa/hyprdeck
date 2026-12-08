@@ -29,6 +29,7 @@ wayland-client   = { workspace = true }
 smithay-client-toolkit = { workspace = true }
 clap             = { version = "4", features = ["derive"] }
 zbus             = { workspace = true }
+futures-util     = { version = "0.3", default-features = false, features = ["std"] }
 nix              = { workspace = true }
 
 [dev-dependencies]

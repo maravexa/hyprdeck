@@ -30,7 +30,7 @@ const MARGIN: f32 = 12.;
 /// Share the Moon and HyprCube's standard icon box on the top bar.
 pub(crate) fn status_glyph(bounds: Rect, theme: &ThemeContext) -> (Rect, f32) {
     let content = draw::icon_content_rect(bounds, theme.icon_padding);
-    (content, content.width * 0.19)
+    (content, (content.width * 0.19).floor().max(1.))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, Deserialize)]

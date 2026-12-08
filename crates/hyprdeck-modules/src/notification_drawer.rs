@@ -683,13 +683,17 @@ mod tests {
         let menu_rows = ink_rows(&hamburger);
         assert_eq!(mark_rows.first(), menu_rows.first());
         assert_eq!(mark_rows.last(), menu_rows.last());
+        let (glyph, stroke) =
+            crate::quick_controls::status_glyph(Rect::new(0., 0., 30., 30.), &theme);
         assert_eq!(
             menu_rows.len(),
-            12,
-            "three strokes, each visually four pixels thick"
+            3 * stroke as usize,
+            "three equal, optically aligned strokes"
         );
+        assert_eq!(menu_rows.windows(2).filter(|p| p[1] > p[0] + 1).count(), 2);
+        let dot_y = (glyph.y + glyph.height - stroke / 2.).floor() as u32;
         assert_eq!(color_at(&empty, 15, 10), [255; 4]);
-        assert_eq!(color_at(&empty, 15, 22), [255; 4]);
+        assert_eq!(color_at(&empty, 15, dot_y), [255; 4]);
         assert_eq!(color_at(&empty, 20, 15), [0; 4]);
         assert!(!widget.is_animating());
         assert!(!widget.tick_animation(1.));
@@ -703,7 +707,7 @@ mod tests {
         let bright = raster(&widget);
         assert_eq!(color_at(&dim, 15, 10), [42, 161, 188, 255]);
         assert_eq!(color_at(&bright, 15, 10), [114, 238, 255, 255]);
-        assert_eq!(color_at(&bright, 15, 22), [114, 238, 255, 255]);
+        assert_eq!(color_at(&bright, 15, dot_y), [114, 238, 255, 255]);
         let coverage = |p: &Pixmap| {
             p.data()
                 .iter()

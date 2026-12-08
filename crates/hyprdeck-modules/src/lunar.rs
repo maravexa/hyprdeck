@@ -1,8 +1,7 @@
 //! Lunar phase display module.
 //!
-//! Phase calculations use a built-in synodic-period approximation.
-//! The phase is re-computed at most once per calendar day; intraday updates
-//! are skipped.
+//! Earth’s Moon uses the same offline ephemeris as the sky card, updated once
+//! per minute. Other moons use a daily synodic-period approximation.
 //!
 //! By default the phase is rendered as a canvas-drawn disc with a terminator
 //! curve (`render_utils::draw_moon_phase`).  The `render_mode` config key
@@ -144,7 +143,7 @@ fn phase_name_for_angle(angle: f64) -> PhaseName {
 }
 
 use hyprdeck_core::{
-    ConfigField, ConfigFieldType, DisplayMode, EventResult, InputEvent, ModuleConfigSchema,
+    Color, ConfigField, ConfigFieldType, DisplayMode, EventResult, InputEvent, ModuleConfigSchema,
     PanelModule, Pixmap, PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
 };
 
@@ -217,6 +216,10 @@ fn default_locale() -> String {
 /// Runtime state for the lunar phase display module.
 pub struct LunarModule {
     config: LunarConfig,
+    body: Body,
+    observer_coords: Option<(f64, f64)>,
+    last_minute: Option<i64>,
+    above_horizon: bool,
     /// Phase angle in [0.0, 1.0) cached from the last update.
     cached_phase: f64,
     /// Human-readable phase name.
@@ -235,6 +238,10 @@ impl LunarModule {
             );
         }
         LunarModule {
+            body: Self::resolve_body(&config.body),
+            observer_coords: Observer::configured_coordinates(&config),
+            last_minute: None,
+            above_horizon: false,
             config,
             cached_phase: 0.0,
             cached_name: String::new(),
@@ -261,22 +268,44 @@ impl LunarModule {
         }))
     }
 
+    fn bar_color(&self, theme: &ThemeContext) -> Color {
+        if self.body != Body::Luna {
+            theme.colors.foreground
+        } else if self.above_horizon {
+            sky_view::CYAN
+        } else {
+            [255; 4]
+        }
+    }
+
     /// Draw the moon-phase icon into `icon_rect` according to the configured
     /// render mode.
     fn draw_phase_icon(&self, canvas: &mut Pixmap, theme: &ThemeContext, icon_rect: Rect) {
+        let color = self.bar_color(theme);
         match self.config.render_mode {
             // `Icons` falls back to canvas until themes can ship icon sets;
             // the fallback is announced once in `LunarModule::new`.
             LunarRenderMode::Canvas | LunarRenderMode::Icons => {
-                let lit_color = theme.colors.foreground;
-                let dark_color = render_utils::dim_color(theme.colors.background, 0.3);
-                render_utils::draw_moon_phase(
-                    canvas,
-                    icon_rect,
-                    self.cached_phase,
-                    lit_color,
-                    dark_color,
-                );
+                let mut glyph_phase = self.cached_phase;
+                let mut dark_color = render_utils::dim_color(theme.colors.background, 0.3);
+                if self.body == Body::Luna {
+                    let lit = (1. - (std::f64::consts::TAU * glyph_phase).cos()) / 2.;
+                    glyph_phase = if glyph_phase <= 0.5 {
+                        lit / 2.
+                    } else {
+                        1. - lit / 2.
+                    };
+                    // A thin rim keeps the horizon color legible even at new moon.
+                    let radius = icon_rect.width.min(icon_rect.height) / 2.;
+                    render_utils::fill_circle(canvas, icon_rect.center(), radius, color);
+                    dark_color = [
+                        theme.colors.background[0],
+                        theme.colors.background[1],
+                        theme.colors.background[2],
+                        255,
+                    ];
+                }
+                render_utils::draw_moon_phase(canvas, icon_rect, glyph_phase, color, dark_color);
             }
             LunarRenderMode::Emoji => {
                 render_utils::draw_text_centered(
@@ -285,8 +314,21 @@ impl LunarModule {
                     icon_rect,
                     &theme.fonts.family,
                     icon_rect.height * 0.9,
-                    theme.colors.foreground,
+                    color,
                 );
+                // Intrinsic-color emoji cannot be tinted by the text renderer.
+                if self.body == Body::Luna {
+                    let r = (icon_rect.width.min(icon_rect.height) * 0.09).clamp(1., 2.);
+                    render_utils::fill_circle(
+                        canvas,
+                        hyprdeck_core::Point::new(
+                            icon_rect.x + icon_rect.width - r,
+                            icon_rect.y + r,
+                        ),
+                        r,
+                        color,
+                    );
+                }
             }
             LunarRenderMode::Ascii => {
                 render_utils::draw_text_centered(
@@ -295,7 +337,7 @@ impl LunarModule {
                     icon_rect,
                     &theme.fonts.family,
                     icon_rect.height,
-                    theme.colors.foreground,
+                    color,
                 );
             }
         }
@@ -363,20 +405,35 @@ impl PanelModule for LunarModule {
     }
 
     fn update(&mut self, ctx: &UpdateContext<'_>) -> bool {
-        let today = ctx.now.date_naive();
-        if self.last_date == Some(today) {
-            return false;
-        }
-        self.last_date = Some(today);
-        let body = Self::resolve_body(&self.config.body);
-        let new_phase = phase_angle(body, today);
+        let before = self.above_horizon;
+        let new_phase = if self.body == Body::Luna {
+            let minute = ctx.now.timestamp().div_euclid(60);
+            if self.last_minute == Some(minute) {
+                return false;
+            }
+            self.last_minute = Some(minute);
+            let utc = minute * 60;
+            self.above_horizon = self.observer_coords.is_some_and(|(lat, lon)| {
+                local_sky::position(local_sky::SkyBody::Moon, utc, lat, lon).alt >= 0.
+            });
+            local_sky::lunar_phase(utc)
+        } else {
+            let today = ctx.now.date_naive();
+            if self.last_date == Some(today) {
+                return false;
+            }
+            self.last_date = Some(today);
+            phase_angle(self.body, today)
+        };
         let new_name = phase_name_for_angle(new_phase).label().to_owned();
 
         let illum_angle = (new_phase - 0.5) * 2.0 * std::f64::consts::PI;
         let illum_frac = (illum_angle.cos() + 1.0) / 2.0;
         let new_illum_pct = (illum_frac * 100.0).round() as u8;
 
-        let changed = (new_phase - self.cached_phase).abs() > 1e-9 || new_name != self.cached_name;
+        let changed = before != self.above_horizon
+            || (new_phase - self.cached_phase).abs() > 1e-9
+            || new_name != self.cached_name;
         self.cached_phase = new_phase;
         self.cached_name = new_name;
         self.cached_illumination_pct = new_illum_pct;
@@ -419,7 +476,7 @@ impl PanelModule for LunarModule {
                         label_rect,
                         bold,
                         text_size,
-                        theme.colors.foreground,
+                        self.bar_color(theme),
                     );
                 }
             }
@@ -430,7 +487,7 @@ impl PanelModule for LunarModule {
                     bounds,
                     theme,
                     &readout,
-                    theme.colors.foreground,
+                    self.bar_color(theme),
                     |canvas, icon_rect| {
                         self.draw_phase_icon(canvas, theme, icon_rect);
                     },
@@ -450,7 +507,7 @@ impl PanelModule for LunarModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        let body = Body::parse(&self.config.body).unwrap_or(Body::Luna);
+        let body = self.body;
         let now = chrono::Local::now();
         let phase_fraction = if body == Body::Luna {
             local_sky::lunar_phase(now.timestamp())
@@ -637,13 +694,12 @@ impl PopupContent for LunarPopup {
 
 #[path = "lunar/sky_view.rs"]
 mod sky_view;
-use observer::ObserverPicker;
+use observer::{Observer, ObserverPicker};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
-    use observer::Observer;
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -689,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn update_skips_same_day() {
+    fn update_skips_repeated_minute() {
         let mut m = LunarModule::new(LunarConfig::default());
         let state = hyprdeck_core::HyprState::default();
         let t = chrono::Local
@@ -701,7 +757,92 @@ mod tests {
             output_name: "",
         };
         assert!(m.update(&ctx), "first update should return true");
-        assert!(!m.update(&ctx), "same day should return false");
+        assert!(!m.update(&ctx), "same minute should return false");
+    }
+
+    fn tick_at(module: &mut LunarModule, utc: i64) -> bool {
+        let state = hyprdeck_core::HyprState::default();
+        let now = chrono::DateTime::from_timestamp(utc, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        module.update(&UpdateContext {
+            now,
+            hypr_state: &state,
+            output_name: "",
+        })
+    }
+
+    #[test]
+    fn bar_uses_configured_observer_and_utc_minute_to_recolor_at_crossing() {
+        let mut theme = test_theme();
+        theme.colors.foreground = [219, 115, 42, 255];
+        let before_rise = 1817107200;
+        let after_rise = 1817110800;
+        for (config, low, high) in [
+            ("", [255; 4], sky_view::CYAN),
+            (
+                "latitude=-43.1566\nlongitude=102.3912",
+                sky_view::CYAN,
+                [255; 4],
+            ),
+            ("latitude=43.1566", [255; 4], [255; 4]),
+            (
+                "body='io'",
+                theme.colors.foreground,
+                theme.colors.foreground,
+            ),
+        ] {
+            let mut moon = LunarModule::new(toml::from_str(config).unwrap());
+            assert!(tick_at(&mut moon, before_rise));
+            assert_eq!(moon.bar_color(&theme), low, "{config}");
+            assert!(!tick_at(&mut moon, before_rise + 1));
+            tick_at(&mut moon, after_rise);
+            assert_eq!(moon.bar_color(&theme), high, "{config}");
+            if moon.body == Body::Luna {
+                assert_eq!(moon.cached_phase, local_sky::lunar_phase(after_rise));
+            }
+        }
+    }
+
+    #[test]
+    fn horizon_tint_paints_the_bar_icon_at_1x_and_2x() {
+        use hyprdeck_core::PopupState;
+        struct IconPreview(LunarModule);
+        impl PopupContent for IconPreview {
+            fn desired_size(&self, theme: &ThemeContext) -> Size {
+                self.0.desired_size(theme)
+            }
+            fn render(&self, pixmap: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+                self.0.render(pixmap, theme, bounds);
+            }
+            fn update(&mut self) -> bool {
+                false
+            }
+            fn handle_event(&mut self, _: &InputEvent, _: Rect) -> PopupEventResult {
+                PopupEventResult::Ignored
+            }
+        }
+
+        let theme = test_theme();
+        for mode in ["canvas", "ascii", "emoji"] {
+            for (utc, tint) in [(1817107200, [255; 4]), (1817110800, sky_view::CYAN)] {
+                let config = toml::from_str(&format!("render_mode='{mode}'")).unwrap();
+                let mut lunar = LunarModule::new(config);
+                tick_at(&mut lunar, utc);
+                let mut preview = PopupState::new();
+                preview.content = Some(Box::new(IconPreview(lunar)));
+                for scale in [1, 2] {
+                    preview.set_buffer_scale(scale);
+                    preview.dirty = true;
+                    let mut pm = Pixmap::new(24 * scale as u32, 24 * scale as u32).unwrap();
+                    preview.render(&mut pm, &theme, Rect::new(0., 0., 24., 24.));
+                    assert!(
+                        pm.data().chunks_exact(4).any(|rgba| rgba == tint),
+                        "{mode} did not paint {tint:?} at {scale}x"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

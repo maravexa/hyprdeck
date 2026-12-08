@@ -13,7 +13,7 @@ fn elevation_point(center: Point, radius: f32, altitude: f64) -> Point {
     )
 }
 
-const CYAN: Color = [114, 224, 252, 255];
+pub(super) const CYAN: Color = [114, 224, 252, 255];
 const BLUE: Color = [47, 90, 135, 255];
 const MIDNIGHT: Color = [14, 29, 49, 255];
 const WHITE: Color = [242, 248, 255, 255];

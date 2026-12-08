@@ -86,14 +86,18 @@ pub(super) struct Observer {
 }
 
 impl Observer {
-    pub fn from_config(c: &LunarConfig) -> Self {
-        let coords = match (c.latitude, c.longitude) {
+    pub fn configured_coordinates(c: &LunarConfig) -> Option<(f64, f64)> {
+        match (c.latitude, c.longitude) {
             (None, None) => Some((local_sky::LAT, local_sky::LON)),
             (Some(a), Some(b)) if (-90.0..=90.).contains(&a) && (-180.0..=180.).contains(&b) => {
                 Some((a, b))
             }
             _ => None,
-        };
+        }
+    }
+
+    pub fn from_config(c: &LunarConfig) -> Self {
+        let coords = Self::configured_coordinates(c);
         let rochester = coords == Some((local_sky::LAT, local_sky::LON));
         let default = if rochester {
             ROCHESTER.0

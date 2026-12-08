@@ -16,7 +16,11 @@ this interface. It is independent of [background workspaces][background],
    capabilities and a two-minute maximum. Click **Allow this window**.
    An orange window border and workspace tile plus a helper badge distinguish
    the grant. **Stop control** takes effect locally without waiting for the
-   helper or closing the app.
+   helper or closing the app. If a native menu is holding the pointer,
+   dismiss the menu with Escape first, or use normal compositor shortcuts
+   to change focus and revoke the grant. A grabbed pointer cannot deliver
+   the Stop button click; the independent focus/connection/expiry
+   revocation still applies.
 4. Finish or press Stop. Closing the helper connection, changing focus,
    closing the window, moving off its workspace/output, or reaching the
    deadline ends the grant. Returning focus never resumes an old grant.

@@ -223,14 +223,22 @@ class Session:
                 session, ("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus", "GetAddress",
             )
             self.a11y = one_connection(address)
-        owned = []
-        for app in self.all_children(REGISTRY, MAX_DESKTOP_APPS):
-            # Use connection metadata, never query another application's contents.
-            if not app[0].startswith(":"):
-                continue
-            pid = self.invoke(BUS, DBUS, "GetConnectionUnixProcessID", "(s)", (app[0],))
-            if pid == self.pid:
-                owned.append(tuple(app))
+        # A newly started accessibility bus can expose its registry before
+        # a native toolkit has registered this process. Wait only for zero
+        # matches on the initial binding; never wait through ambiguity.
+        registration_stop = min(self.deadline - 0.9, time.monotonic() + 0.6)
+        while True:
+            owned = []
+            for app in self.all_children(REGISTRY, MAX_DESKTOP_APPS):
+                # Use connection metadata, never query another app's contents.
+                if not app[0].startswith(":"):
+                    continue
+                pid = self.invoke(BUS, DBUS, "GetConnectionUnixProcessID", "(s)", (app[0],))
+                if pid == self.pid:
+                    owned.append(tuple(app))
+            if owned or self.root is not None or time.monotonic() >= registration_stop:
+                break
+            time.sleep(0.045)
         if len(owned) != 1:
             raise Closed("a single selected AT-SPI app could not be bound")
         app, = owned

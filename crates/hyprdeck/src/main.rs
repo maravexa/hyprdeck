@@ -33,6 +33,7 @@ use wayland_client::{
 
 mod borrowed_fd;
 mod handoff_overlay;
+mod handoff_protocol;
 mod handoff_session;
 mod instance;
 mod notifications;
@@ -1108,7 +1109,7 @@ impl PointerHandler for AppState {
                         .filter(|o| o.overlay.contains(&id))
                     {
                         if *button == BTN_LEFT {
-                            if offer.overlay.approve_x(event.position.0) {
+                            if offer.overlay.approve_at(event.position) {
                                 self.request_handoff_observation(Purpose::Approve);
                             } else {
                                 self.stop_visible_handoff();
@@ -1116,17 +1117,15 @@ impl PointerHandler for AppState {
                         }
                         continue;
                     }
-                    if let Some(overlay) = self
+                    if self
                         .visible_handoff
                         .as_ref()
-                        .filter(|o| o.stop_surface(&id))
+                        .is_some_and(|o| o.stop_surface(&id))
                     {
                         if *button == BTN_LEFT {
                             if handoff_overlay::HandoffOverlay::stop_x(event.position.0) {
                                 self.stop_visible_handoff();
-                                info!("Calculator handoff stopped by local pointer");
-                            } else if overlay.can_invoke() {
-                                self.request_handoff_observation(Purpose::Invoke);
+                                info!("Window handoff stopped by local pointer");
                             }
                         }
                         continue;
@@ -1423,7 +1422,7 @@ impl LayerShellHandler for AppState {
             .filter(|o| o.overlay.contains(&surface_id))
         {
             if let Err(err) = offer.overlay.configured() {
-                warn!(%err, "could not draw Calculator handoff offer");
+                warn!(%err, "could not draw window handoff offer");
                 self.stop_visible_handoff();
             }
             return;
@@ -1597,9 +1596,10 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     validate_config: Option<std::path::PathBuf>,
 
-    /// Ask the running panel to offer a local, single-action Calculator handoff.
-    #[arg(long, conflicts_with_all = ["print_config_schema", "validate_config"])]
-    offer_calculator_handoff: bool,
+    /// Ask for local permission to use the focused native window; retain this
+    /// one connection to send bounded JSON lines on stdin after approval.
+    #[arg(long, value_enum, conflicts_with_all = ["print_config_schema", "validate_config"])]
+    window_control: Option<handoff_protocol::Scope>,
 }
 
 fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes::ThemeLoadError> {
@@ -1636,8 +1636,9 @@ fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── 0. Parse CLI (handles --version / -V and exits early) ────────────────
     let cli = Cli::parse();
-    if cli.offer_calculator_handoff {
-        InstanceControl::request_calculator_offer().await?;
+    if let Some(scope) = cli.window_control {
+        let stream = InstanceControl::request_window_offer(scope).await?;
+        handoff_protocol::run_cli(stream).await?;
         return Ok(());
     }
     if cli.print_config_schema {
@@ -1822,6 +1823,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_frame_time = tokio::time::Instant::now();
     let mut animating = app_state.app.is_animating();
 
+    let (control_tx, mut control_rx) = mpsc::channel(4);
+    // Keep request parsing independent of Wayland and Stop; an incomplete
+    // local socket request must never stall the compositor event loop.
+    let control_reader = tokio::spawn(async move {
+        loop {
+            let request = instance_control.receive_request().await;
+            if control_tx.send(request).await.is_err() {
+                break;
+            }
+        }
+    });
     info!("Entering main event loop");
 
     loop {
@@ -1836,7 +1848,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 app_state.app.shutdown = true;
             }
 
-            request = instance_control.receive_request() => {
+            Some(request) = control_rx.recv() => {
                 match request {
                     Ok(InstanceRequest::Refresh) => {
                         let state = hypr_state.read().await;
@@ -1844,7 +1856,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             warn!(?error, "could not refresh HyprDeck configuration");
                         }
                     }
-                    Ok(InstanceRequest::OfferCalculator) => app_state.request_handoff_observation(Purpose::Offer),
+                    Ok(InstanceRequest::OfferWindow(conn)) => app_state.request_semantic_window(conn),
                     Ok(InstanceRequest::Unknown) => warn!("ignored unknown HyprDeck control command"),
                     Err(error) => warn!(?error, "HyprDeck control socket failed"),
                 }
@@ -1969,6 +1981,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
+    app_state.stop_visible_handoff();
+    control_reader.abort();
+    let _ = control_reader.await;
     info!("HyprDeck shutting down");
     Ok(())
 }

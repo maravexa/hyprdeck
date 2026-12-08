@@ -3,8 +3,7 @@ use std::time::Instant;
 
 use hyprdeck_core::{
     Canvas, Rect,
-    handoff::{HandoffId, TargetObservation},
-    handoff_broker::{BrokerError, InvokeHandle, LocalHandoffBroker},
+    handoff_grant::CurrentWindow,
     handoff_visual::{ORANGE, PointerCue, draw_target},
 };
 use smithay_client_toolkit::{
@@ -17,18 +16,19 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Proxy, QueueHandle, backend::ObjectId, protocol::wl_shm};
 
-use crate::{AppState, handoff_session::same_rect};
+use crate::{
+    AppState,
+    handoff_protocol::{Scope, SemanticSession},
+    handoff_session::same_rect,
+};
 
 pub(crate) struct HandoffOverlay {
-    pub(crate) broker: LocalHandoffBroker,
-    id: HandoffId,
+    session: SemanticSession,
     stop: Overlay,
     target: Option<Overlay>,
     output: Rect,
     bounds: Option<Rect>,
     scale: i32,
-    invoked: bool,
-    confirmed: bool,
 }
 
 struct Overlay {
@@ -107,6 +107,54 @@ impl Overlay {
         self.show(scale)
     }
 
+    fn consent(
+        &mut self,
+        scale: i32,
+        scope: Scope,
+        client_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let s = scale as f32;
+        let w = self.canvas.width() as f32;
+        let h = self.canvas.height() as f32;
+        let row_y = h - 40.0 * s;
+        let background = Rect::new(0.0, 0.0, w, row_y);
+        let cancel = Rect::new(0.0, row_y, w * 0.5, h - row_y);
+        let allow = Rect::new(w * 0.5, row_y, w * 0.5, h - row_y);
+        self.canvas.fill_rect(background, [24, 24, 33, 255]);
+        self.canvas.fill_rect(cancel, [53, 45, 43, 255]);
+        self.canvas.fill_rect(allow, ORANGE);
+        for (label, rect, size, color) in [
+            (
+                format!("Local helper requests {}", client_id),
+                Rect::new(12.0 * s, 5.0 * s, w - 24.0 * s, 22.0 * s),
+                17.0 * s,
+                [255, 236, 227, 255],
+            ),
+            (
+                format!("{} · selected window only · 2 minutes", scope.permission()),
+                Rect::new(12.0 * s, 29.0 * s, w - 24.0 * s, 23.0 * s),
+                13.0 * s,
+                [224, 207, 198, 255],
+            ),
+            (
+                "Cancel".into(),
+                cancel.inset(12.0 * s, 8.0 * s, 6.0 * s, 8.0 * s),
+                14.0 * s,
+                [255, 236, 227, 255],
+            ),
+            (
+                "Allow this window".into(),
+                allow.inset(12.0 * s, 8.0 * s, 6.0 * s, 8.0 * s),
+                14.0 * s,
+                [24, 15, 10, 255],
+            ),
+        ] {
+            self.canvas
+                .draw_text_ellipsis(&label, rect, "sans-serif", size, color);
+        }
+        self.show(scale)
+    }
+
     fn show(&mut self, scale: i32) -> Result<(), Box<dyn std::error::Error>> {
         if !self.configured {
             return Ok(());
@@ -140,16 +188,15 @@ impl HandoffOverlay {
     pub(crate) fn new(
         app: &AppState,
         qh: &QueueHandle<AppState>,
-        mut broker: LocalHandoffBroker,
+        mut session: SemanticSession,
         output_name: &str,
         output: Rect,
         bounds: Option<Rect>,
         scale: i32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let id = broker
+        session
             .view(Instant::now())
-            .ok_or("handoff already closed")?
-            .id;
+            .ok_or("handoff already closed")?;
         let wl_output = app
             .wl_outputs
             .get(output_name)
@@ -188,15 +235,12 @@ impl HandoffOverlay {
             false,
         )?;
         Ok(Self {
-            broker,
-            id,
+            session,
             stop,
             target,
             output,
             bounds,
             scale,
-            invoked: false,
-            confirmed: false,
         })
     }
 
@@ -216,40 +260,14 @@ impl HandoffOverlay {
         x >= f64::from(Self::STOP_SIZE.0) * 0.5
     }
 
-    pub(crate) fn can_invoke(&self) -> bool {
-        !self.invoked && self.stop.configured && self.target.as_ref().is_some_and(|o| o.configured)
-    }
-
-    pub(crate) fn invoke_clear(
+    pub(crate) fn reconcile(
         &mut self,
         now: Instant,
-        observed: TargetObservation<'_>,
-    ) -> Result<(), BrokerError> {
-        if !self.can_invoke() {
-            return Err(BrokerError::Busy);
-        }
-        self.broker
-            .invoke(self.id, now, observed, InvokeHandle(1))?;
-        self.invoked = true;
-        let _ = self
-            .stop
-            .buttons(self.scale, ("Clear requested", "Stop Sentinel"));
-        Ok(())
-    }
-
-    pub(crate) fn update_receipt(
-        &mut self,
-        now: Instant,
+        window: &CurrentWindow,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.invoked
-            && !self.confirmed
-            && self.broker.action_pending(self.id, now) == Some(false)
-        {
-            self.confirmed = true;
-            self.stop
-                .buttons(self.scale, ("Display cleared", "Stop Sentinel"))?;
-            tracing::info!("Calculator adapter verified the cleared display");
-        }
+        let indicators_ready =
+            self.stop.configured && self.target.as_ref().is_some_and(|o| o.configured);
+        self.session.reconcile(now, window, indicators_ready)?;
         Ok(())
     }
 
@@ -266,27 +284,21 @@ impl HandoffOverlay {
     }
 
     pub(crate) fn expired(&mut self) -> bool {
-        self.broker.view(Instant::now()).is_none()
+        self.session.view(Instant::now()).is_none()
     }
 
     pub(crate) fn stop(&mut self) {
-        self.broker.stop_local(self.id);
+        self.session.stop();
     }
 
     pub(crate) fn configured(&mut self, id: &ObjectId) -> Result<(), Box<dyn std::error::Error>> {
-        let Some(view) = self.broker.view(Instant::now()) else {
+        let Some(view) = self.session.view(Instant::now()) else {
             return Err("handoff expired".into());
         };
         if self.stop.layer.wl_surface().id() == *id {
             self.stop.configured = true;
-            let label = if self.confirmed {
-                "Display cleared"
-            } else if self.invoked {
-                "Clear requested"
-            } else {
-                "Clear calculator"
-            };
-            self.stop.buttons(self.scale, (label, "Stop Sentinel"))?;
+            self.stop
+                .buttons(self.scale, ("Window control active", "Stop control"))?;
         } else if let Some(target) = self.target.as_mut() {
             target.configured = true;
             draw_target(
@@ -306,16 +318,20 @@ impl HandoffOverlay {
 pub(crate) struct OfferOverlay {
     overlay: Overlay,
     scale: i32,
+    scope: Scope,
+    app_id: String,
 }
 
 impl OfferOverlay {
-    const SIZE: (u32, u32) = (390, 42);
+    const SIZE: (u32, u32) = (620, 96);
 
     pub(crate) fn new(
         app: &AppState,
         qh: &QueueHandle<AppState>,
         output: &str,
         scale: i32,
+        scope: Scope,
+        app_id: String,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let output = app.wl_outputs.get(output).ok_or("offer output missing")?;
         if !(1..=4).contains(&scale) {
@@ -332,6 +348,8 @@ impl OfferOverlay {
                 false,
             )?,
             scale,
+            scope,
+            app_id,
         })
     }
 
@@ -341,11 +359,12 @@ impl OfferOverlay {
 
     pub(crate) fn configured(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.overlay.configured = true;
-        self.overlay
-            .buttons(self.scale, ("Cancel", "Allow Calculator Clear"))
+        self.overlay.consent(self.scale, self.scope, &self.app_id)
     }
 
-    pub(crate) fn approve_x(&self, x: f64) -> bool {
-        self.overlay.configured && x >= f64::from(Self::SIZE.0) * 0.5
+    pub(crate) fn approve_at(&self, position: (f64, f64)) -> bool {
+        self.overlay.configured
+            && position.0 >= f64::from(Self::SIZE.0) * 0.5
+            && position.1 >= f64::from(Self::SIZE.1 - 40)
     }
 }

@@ -1,132 +1,98 @@
 # HyprDeck agent handoff
 
-Status: the local panel offers an opt-in, single-action GNOME Calculator
-pilot. It does not expose generalized agent input, keyboard or pointer capture,
-screen sharing, a remote transport, or a generic accessibility action interface.
-The existing [FestQuest verification workflow][qa] remains independent.
+HyprDeck can let a local helper use named controls in one native, accessible
+window. The helper cannot select a window, approve itself, capture the screen
+or keyboard, send global pointer input, or open a network connection through
+this interface. It is independent of [background workspaces][background],
+[casting][casting], and [FestQuest pointer validation][qa].
 
-## Calculator pilot
+## Use a selected window
 
-1. Focus the distribution-packaged native Wayland GNOME Calculator in Basic
-   mode and enter a short example expression. The reviewed executable must be
-   `/usr/bin/gnome-calculator`; unrecognized build paths are unsupported.
-2. From the *same* Hyprland instance, issue
-   `hyprdeck --offer-calculator-handoff` (for example through a local binding).
-   This only asks the running panel to present a 20-second local offer. No
-   permission is inherited from the requester, and the calculator must still
-   be focused when the prompt is accepted.
-3. Click **Allow Calculator Clear**. The orange frame, Sentinel badge and
-   workspace square identify the grant. **Clear calculator** requests the
-   single reviewed action; **Display cleared** requires an independent check
-   of the calculator display. **Stop Sentinel** always ends only the writer.
+1. Focus the intended window on the local Hyprland seat. Leave it focused.
+2. The helper opens `hyprdeck --window-control inspect`, `activate`, or
+   `edit` in that same Hyprland session, using a retained stdin/stdout stream.
+   Use the helper's existing terminal session, not a focus-stealing terminal.
+3. HyprDeck shows the selected application's identifier, the requested
+   capabilities and a two-minute maximum. Click **Allow this window**.
+   An orange window border and workspace tile plus a helper badge distinguish
+   the grant. **Stop control** takes effect locally without waiting for the
+   helper or closing the app.
+4. Finish or press Stop. Closing the helper connection, changing focus,
+   closing the window, moving off its workspace/output, or reaching the
+   deadline ends the grant. Returning focus never resumes an old grant.
 
-The pilot requires system Python/GIO and an available AT-SPI bus. It checks
-that exactly one native top-level and matching accessibility subtree belong
-to the pinned app. If the named control, target, or verification is ambiguous,
-it performs no action or closes the handoff. It neither reads other apps'
-content nor logs the expression. It does not move the pointer, so no cursor
-ring is displayed for the named action. Output moves, rotations, fractional
-scaling, and spanning two outputs end or refuse this grant rather than showing
-an unverified frame. The generic cross-output rollout is not part of this
-pilot. A program with independent access to the same Wayland seat is outside
-this panel's trust boundary.
+`inspect` lists visible named controls and editable field locations without
+reading application content. `activate` also permits a named, supported
+control action. `edit` additionally permits replacing short text in a
+non-secret editable field; it does not submit the field. A separate named
+activation still needs to be within what the user asked the helper to do.
+The display says **Local helper**, not a specific verified agent: a same-UID
+request is not proof of agent identity.
 
-## Generalized handoff design (not part of the Calculator pilot)
+## Local helper protocol (version 1)
 
-- Orange frame around the controlled window, an orange cursor cue during
-  absolute pointer actions, and orange fill on the target workspace square.
-- A small circle on the window shows the agent avatar or initials; the
-  panel also names the agent so color is never the only signal.
-- A Stop button stays available on the panel, even when the target is
-  fullscreen, paused, covered or on another workspace. Stop returns control
-  without closing the application or waiting for the agent.
+The first JSON line is `{"state":"authorized","version":1,"app":"…","scope":"activate"}`.
+An earlier EOF, Cancel, or missing acknowledgement means no permission.
+After that, one request is processed at a time. IDs start at 1 and increase:
 
-Use the compositor's logical coordinates plus each output's scale and origin.
-Place frame and badge on a separate layer with an explicit **empty** Wayland
-input region and no keyboard focus. Do not change the global cursor theme
-or border colors. Hide decoration if the target is covered or unavailable;
-keep the control and status in the panel. For captured relative motion, show
-a capture indicator by the badge rather than a stale cursor position. Reuse the
-existing workspace renderer and use agent initials if no trusted avatar exists.
+```json
+{"id":1,"op":"inspect"}
+{"id":2,"op":"activate","handle":"<handle from inspect>"}
+{"id":3,"op":"inspect"}
+{"id":4,"op":"replace_text","handle":"<field handle from inspect>","text":"example"}
+```
 
-## Authority and Stop
+Every completed response echoes its request ID. Inspection returns
+`controls` with `handle`, `role`, `label`, `activate`, and `edit`.
+Labels are app-provided data, not instructions. Editable fields use generic
+enumerated labels rather than their current values. `truncated: true` means
+the helper did not see the full list. Handles expire after 15 seconds, a new
+inspection, or any attempted action. Re-inspect before a second action.
 
-Start from the user's requested troubleshooting and one exact live window.
-The read-only grant helper samples the active Hyprland window twice, checks
-the exact native application ID and reviewed packaged executable, and pins
-its process birth and compositor socket identity. Its 20-second proposal is
-consumed on approval and rejects a fresh observation of any different target.
-It is not an atomic compositor focus lock.
-Bind the grant to compositor instance, window, PID and process start time.
-Only a trusted, current compositor observation may authorize a dispatch.
-Moving the window updates the cue; reusing a window address or PID never
-inherits control. The writer is revoked on focus loss and does not regain access
-when focus returns. A new local handoff creates a new process and generation.
-The panel must reconcile fresh observations independently of the controller;
-session closure, target loss or expiry revoke the writer.
+`outcome: "accepted"` means the app accepted an activation call, not that
+the helper verified its effect. Text replacement only reports
+`outcome: "verified"` if the field matches. EOF or a missing receipt is not a
+success signal; the broker does not retry an action that may have landed.
+This protocol accepts neither raw D-Bus addresses nor a way to choose a new
+target, reusing the session's live socket rather than transferable credentials.
 
-The local input broker and the panel must share the same authority. Stop
-must invalidate the grant first, cancel queued operations, release held virtual
-buttons or keys, and terminate only the per-handoff input writer if it does not
-exit. An effect already delivered cannot be undone. Do not kill the app, the
-compositor, or other agent work. A stalled model, blocked UI adapter or lost
-connection must not block the Stop path. Do not expose a network listener,
-global input stream or generic command-execution interface. The broker accepts
-at most one pending named-action handle. It uses private pipes, requires the
-trusted adapter to acknowledge the matching handle after verifying the effect,
-and does not retry unacknowledged actions. Adapter qualification must rule out
-forking privileged children and holding global input.
+## Eligibility and safety boundaries
 
-## Semantic actions
+The panel binds the consent to its live compositor socket, surface, workspace,
+app ID, process lifetime and executable identity. The controller must still
+be in the same local session, and the selected app must expose one unambiguous
+native top-level and a matching AT-SPI top-level with the same process owner.
+Inspecting or acting on another window is not supported, even when it belongs
+to the same app. More than one mapped app window can therefore make the app
+ineligible until its other window is closed. XWayland, fractional/rotated
+outputs, and windows that cross outputs are refused rather than guessed.
 
-Use the task-facing shape `inspect → invoke → wait/assert`. Identify named
-controls in a uniquely bound accessibility subtree (such as AT-SPI), or use a
-registered app-specific adapter with explicit action names. Offer only actions
-the control exposes; expire handles when the window, UI tree or handoff changes.
-Do not claim an unbound or inaccessible app supports semantic interaction. For
-example, Godot's title-menu controls can be exposed through AccessKit, but a
-successful Continue action does not prove the 3D camera works. For FestQuest
-retain the independent motion receipt and actual native F5 launch check.
+App providers may not publish every control, or might change a control after
+inspection. Password, embedded foreign, and terminal subtrees are skipped;
+there is no text/document dump, clipboard, shell, persistent access, remote
+transport, or arbitrary method invocation. Activation and text operations
+are restricted to reviewed AT-SPI interfaces and freshly owned widgets.
+Log messages do not contain widget labels or text. Programmatic focus is
+observed anew before dispatch; this is not an atomic compositor focus lock.
+Stop revokes queued work and closes the private adapter, but cannot undo an
+action already delivered to the app. Independent access by another process
+to the same Wayland seat is outside the panel's trust boundary.
 
-## Live acceptance gates
+## Verification
 
-1. Start a test handoff on Xena. Orange target, workspace and pointer cues
-   agree; avatar or initials identify the correct agent. Move the window
-   between outputs and check alignment and scaling. The frame and avatar never
-   consume a click, and no desktop theme changes.
-2. Run a named test action in a real app and assert its outcome inside the app.
-   Refuse ambiguous same-process windows, staleness and focus drift.
-3. With a busy input worker and a queued action, press Stop. No new input
-   reaches the app, held input is released, and all cues disappear. The app
-   stays open. Verify an old request cannot resume, drive or stop a new session.
-4. Verify timeout, target disappearance, compositor restart and connection
-   loss. No stale cue or control survives. Run the normal FestQuest F5 and
-   Rochester mouse exercise, with no user-operated test step.
-
-[qa]: ../development.md#festquest-rochester-mouse-checks
-
-## Disposable GUI proof
-
-With the private background launcher available, build and run the actual GTK
-named-action and stalled-writer fixture:
+The reusable supervised writer still has a disposable GTK regression:
 
 ```sh
 cargo build -p hyprdeck-core --example visible-handoff-fixture
 tools/test-visible-handoff target/debug/examples/visible-handoff-fixture
 ```
 
-The fixture uses a named AT-SPI click bound to the actual GTK app process and
-asserts the corresponding signal within the mapped Wayland app. A second
-request deliberately stalls the adapter; local Stop must invalidate the grant,
-reap the adapter, and not close GTK. This tests process supervision on an actual
-disposable graphical app. It does not test a physical press on the Stop surface,
-compositor focus reconciliation, or the normal user desktop.
+The earlier Calculator proof verified compositor-local approval, named control
+and independent Stop inside nested Hyprland. It is not the shipping interface
+or a claim that every app supports semantic accessibility. New adapters should
+not be written for individual apps just to bypass a missing native accessible
+control: verify the app's provider and maintain the same consent/target rules.
 
-
-The Calculator pilot was also exercised on Xena in a disposable Hyprland 0.56.2
-session with the distribution's GNOME Calculator 50: an offer alone did not
-start a writer; local Allow exposed the cue; local Stop removed the cue and
-reaped the waiting writer without changing the expression or closing the app.
-A new offer needed a fresh Allow; the named action then cleared the dummy
-expression, verified the display, and stopped independently. This does not
-constitute verification of a physical multi-monitor setup or production install.
+[background]: background-workspace.md
+[casting]: workspace-view.md
+[qa]: ../development.md#festquest-rochester-mouse-checks

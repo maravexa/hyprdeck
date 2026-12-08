@@ -2,19 +2,21 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::handoff_protocol::{RequestConnection, Scope};
+
 const REFRESH_COMMAND: &[u8] = b"refresh\n";
-const CALCULATOR_OFFER: &str = "offer-calculator ";
+const WINDOW_OFFER: &str = "offer-window ";
 
 pub enum InstanceRequest {
     Refresh,
-    OfferCalculator,
+    OfferWindow(RequestConnection),
     Unknown,
 }
 
@@ -89,55 +91,87 @@ impl InstanceControl {
         Ok(InstanceClaim::Primary(Self { listener, path }))
     }
 
-    /// Requests can only create a local offer, never approve or invoke it.
-    pub async fn request_calculator_offer() -> io::Result<()> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wayland runtime"))?;
-        let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
-            .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no Hyprland instance"))?;
-        if !valid_signature(&signature) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid compositor identity",
-            ));
-        }
-        let mut stream =
-            UnixStream::connect(PathBuf::from(runtime).join("hyprdeck/control.sock")).await?;
+    /// Open a retained connection. The returned stream has no authority
+    /// unless the local panel acknowledges that exact connection after Allow.
+    pub(crate) async fn request_window_offer(scope: Scope) -> io::Result<UnixStream> {
+        let (mut stream, signature) = connect_to_panel().await?;
         stream
-            .write_all(format!("{CALCULATOR_OFFER}{signature}\n").as_bytes())
+            .write_all(format!("{WINDOW_OFFER}{signature} {}\n", scope.as_str()).as_bytes())
             .await?;
-        stream.shutdown().await
+        Ok(stream)
     }
 
-    /// Validate one complete request, with no approval or invocation verbs.
     pub async fn receive_request(&self) -> io::Result<InstanceRequest> {
         let (mut stream, _) = self.listener.accept().await?;
-        let mut buffer = Vec::with_capacity(161);
-        let _ = tokio::time::timeout(
-            Duration::from_millis(400),
-            (&mut stream).take(161).read_to_end(&mut buffer),
-        )
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control request timed out"))??;
-        match std::str::from_utf8(&buffer) {
-            Ok("refresh\n") => Ok(InstanceRequest::Refresh),
-            Ok(command) => {
-                let signature = command
-                    .strip_prefix(CALCULATOR_OFFER)
-                    .and_then(|s| s.strip_suffix('\n'));
-                if signature.is_some_and(|s| {
-                    valid_signature(s)
-                        && std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
-                            .is_ok_and(|value| value == s)
-                }) {
-                    Ok(InstanceRequest::OfferCalculator)
-                } else {
-                    Ok(InstanceRequest::Unknown)
+        if stream.peer_cred()?.uid() != fs::metadata("/proc/self")?.uid() {
+            return Ok(InstanceRequest::Unknown);
+        }
+        // Read exactly the bounded header, without buffering protocol or action
+        // bytes that are not permitted to arrive before the consent click.
+        let buffer = tokio::time::timeout(Duration::from_millis(400), async {
+            let mut buffer = Vec::with_capacity(160);
+            while buffer.len() < 160 {
+                let byte = stream.read_u8().await?;
+                buffer.push(byte);
+                if byte == b'\n' {
+                    return Ok::<_, io::Error>(buffer);
                 }
             }
-            Err(_) => Ok(InstanceRequest::Unknown),
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "control header too long",
+            ))
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control request timed out"))??;
+        let Ok(command) = std::str::from_utf8(&buffer) else {
+            return Ok(InstanceRequest::Unknown);
+        };
+        if command == "refresh\n" {
+            return Ok(InstanceRequest::Refresh);
         }
+        let Some(command) = command.strip_suffix('\n') else {
+            return Ok(InstanceRequest::Unknown);
+        };
+        let current = |signature: &str| {
+            valid_signature(signature)
+                && std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+                    .is_ok_and(|value| value == signature)
+        };
+        if let Some((signature, scope)) = command
+            .strip_prefix(WINDOW_OFFER)
+            .and_then(|tail| tail.split_once(' '))
+            && current(signature)
+            && let Some(scope) = Scope::parse(scope)
+        {
+            return Ok(InstanceRequest::OfferWindow(RequestConnection {
+                scope,
+                stream,
+            }));
+        }
+        Ok(InstanceRequest::Unknown)
     }
+}
+
+async fn connect_to_panel() -> io::Result<(UnixStream, String)> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wayland runtime"))?;
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no Hyprland instance"))?;
+    if !valid_signature(&signature) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid compositor identity",
+        ));
+    }
+    let stream = UnixStream::connect(PathBuf::from(runtime).join("hyprdeck/control.sock")).await?;
+    if stream.peer_cred()?.uid() != fs::metadata("/proc/self")?.uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "wrong HyprDeck owner",
+        ));
+    }
+    Ok((stream, signature))
 }
 
 fn valid_signature(signature: &str) -> bool {

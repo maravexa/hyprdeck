@@ -22,7 +22,7 @@ pub enum GrantError {
     CompositorUnavailable,
     #[error("the current window could not be identified")]
     WindowUnavailable,
-    #[error("the active window has no reviewed adapter for this action")]
+    #[error("the active window is not eligible for this handoff")]
     UnsupportedApp,
     #[error("the grant expired or the active window changed")]
     Changed,
@@ -133,8 +133,11 @@ struct ActiveWorkspace {
 }
 
 impl Active {
-    fn verify(&self, reviewed_app_id: &str) -> Result<NonZeroU64, GrantError> {
-        if self.class != reviewed_app_id || reviewed_app_id.is_empty() || self.xwayland {
+    fn verify(&self, reviewed_app_id: Option<&str>) -> Result<NonZeroU64, GrantError> {
+        if self.xwayland
+            || reviewed_app_id.is_some_and(|id| self.class != id)
+            || !valid_app_id(&self.class)
+        {
             return Err(GrantError::UnsupportedApp);
         }
         if !self.mapped || self.hidden || self.size.iter().any(|x| *x <= 0) {
@@ -152,12 +155,27 @@ impl Active {
     }
 }
 
+fn valid_app_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+}
+
+fn process_executable(pid: NonZeroU32) -> Option<(u64, u64)> {
+    let file = fs::metadata(format!("/proc/{pid}/exe")).ok()?;
+    file.is_file().then(|| (file.dev(), file.ino()))
+}
+
 #[derive(Debug)]
 pub struct CurrentWindow {
     authority: HandoffTarget,
     workspace: i32,
     pub monitor_id: Option<i32>,
     pub bounds: Rect,
+    pub app_id: String,
+    pub executable: (u64, u64),
 }
 
 impl CurrentWindow {
@@ -188,6 +206,25 @@ pub async fn observe_reviewed_window(
     reviewed_app_id: &'static str,
     reviewed_executable: &'static Path,
 ) -> Result<CurrentWindow, GrantError> {
+    observe(|active| {
+        if is_reviewed_executable(active.pid, reviewed_executable) {
+            active.verify(Some(reviewed_app_id))
+        } else {
+            Err(GrantError::UnsupportedApp)
+        }
+    })
+    .await
+}
+
+/// For the explicit local window picker, an exact app ID, PID birth and
+/// executable inode come from the compositor/process, never the requester.
+pub async fn observe_selectable_window() -> Result<CurrentWindow, GrantError> {
+    observe(|active| active.verify(None)).await
+}
+
+async fn observe(
+    verify: impl Fn(&Active) -> Result<NonZeroU64, GrantError>,
+) -> Result<CurrentWindow, GrantError> {
     let socket = SocketIdentity::current()?;
     let client = CommandClient::new(socket.path.clone());
     timeout(Duration::from_millis(350), async {
@@ -199,10 +236,8 @@ pub async fn observe_reviewed_window(
             serde_json::from_str::<Active>(&json).map_err(|_| GrantError::WindowUnavailable)
         };
         let current = query().await?;
-        let surface = current.verify(reviewed_app_id)?;
-        if !is_reviewed_executable(current.pid, reviewed_executable) {
-            return Err(GrantError::UnsupportedApp);
-        }
+        let surface = verify(&current)?;
+        let executable = process_executable(current.pid).ok_or(GrantError::WindowUnavailable)?;
         let process_start = process_birth(current.pid).ok_or(GrantError::WindowUnavailable)?;
         let clients = client
             .request("j/clients")
@@ -217,7 +252,8 @@ pub async fn observe_reviewed_window(
             != 1
             || query().await? != current
             || process_birth(current.pid) != Some(process_start)
-            || !is_reviewed_executable(current.pid, reviewed_executable)
+            || verify(&current).is_err()
+            || process_executable(current.pid) != Some(executable)
             || !socket.same_socket()
         {
             return Err(GrantError::Changed);
@@ -229,6 +265,8 @@ pub async fn observe_reviewed_window(
                 pid: current.pid,
                 process_start,
             },
+            app_id: current.class,
+            executable,
             workspace: current.workspace.id,
             monitor_id: current.monitor,
             bounds: Rect::new(
@@ -248,6 +286,8 @@ pub async fn observe_reviewed_window(
 pub struct PendingLocalGrant {
     target: HandoffTarget,
     workspace: i32,
+    app_id: String,
+    executable: (u64, u64),
     deadline: Instant,
 }
 
@@ -256,6 +296,8 @@ impl PendingLocalGrant {
         Self {
             target: current.authority.clone(),
             workspace: current.workspace,
+            app_id: current.app_id.clone(),
+            executable: current.executable,
             deadline: now + Duration::from_secs(20),
         }
     }
@@ -265,6 +307,8 @@ impl PendingLocalGrant {
         if now >= self.deadline
             || self.target != fresh.authority
             || self.workspace != fresh.workspace
+            || self.app_id != fresh.app_id
+            || self.executable != fresh.executable
         {
             return Err(GrantError::Changed);
         }
@@ -291,32 +335,34 @@ mod tests {
             workspace: 2,
             monitor_id: Some(0),
             bounds: Rect::new(-3.0, 4.0, 80.0, 90.0),
+            app_id: "reviewed.id".to_owned(),
+            executable: (8, 20),
         }
     }
 
     #[test]
     fn app_identity_is_exact_and_rejects_non_native_or_invisible_windows() {
         let mut active = fixture();
-        assert_eq!(active.verify("reviewed.id").unwrap().get(), 0x702a);
+        assert_eq!(active.verify(Some("reviewed.id")).unwrap().get(), 0x702a);
         assert_eq!(
-            active.verify("Reviewed.ID"),
+            active.verify(Some("Reviewed.ID")),
             Err(GrantError::UnsupportedApp)
         );
         active.xwayland = true;
         assert_eq!(
-            active.verify("reviewed.id"),
+            active.verify(Some("reviewed.id")),
             Err(GrantError::UnsupportedApp)
         );
         active.xwayland = false;
         active.hidden = true;
         assert_eq!(
-            active.verify("reviewed.id"),
+            active.verify(Some("reviewed.id")),
             Err(GrantError::WindowUnavailable)
         );
         active.hidden = false;
         active.address = "0x0".into();
         assert_eq!(
-            active.verify("reviewed.id"),
+            active.verify(Some("reviewed.id")),
             Err(GrantError::WindowUnavailable)
         );
     }
@@ -346,6 +392,14 @@ mod tests {
                 .is_ok()
         );
         for changed in [
+            CurrentWindow {
+                app_id: "different.app".to_owned(),
+                ..window()
+            },
+            CurrentWindow {
+                executable: (8, 21),
+                ..window()
+            },
             CurrentWindow {
                 workspace: 9,
                 ..window()

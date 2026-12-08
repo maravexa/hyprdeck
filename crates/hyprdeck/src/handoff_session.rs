@@ -1,32 +1,25 @@
-//! Local Calculator handoff. IPC can show the offer, never approve or invoke.
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+//! Local native-window handoff. Only the local seat approves the exact target.
 use std::time::{Duration, Instant};
 
 use hyprdeck_core::{
     Rect,
-    handoff_broker::LocalHandoffBroker,
-    handoff_grant::{CurrentWindow, PendingLocalGrant, observe_reviewed_window},
+    handoff_grant::{CurrentWindow, PendingLocalGrant, observe_selectable_window},
     ipc::{CommandClient, HyprEvent},
 };
-use tokio::{process::Command, sync::mpsc};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wayland_client::{QueueHandle, backend::ObjectId};
 
 use crate::{
     AppState,
     handoff_overlay::{HandoffOverlay, OfferOverlay},
+    handoff_protocol::{self, RequestConnection, SemanticSession},
 };
-
-const CALCULATOR_APP: &str = "org.gnome.Calculator";
-const CALCULATOR: &str = "/usr/bin/gnome-calculator";
-const LEASE: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Purpose {
     Offer,
     Approve,
-    Invoke,
     Observe,
 }
 
@@ -59,6 +52,8 @@ impl Sample {
     fn same_target(&self, other: &Self) -> bool {
         self.window.target() == other.window.target()
             && self.window.workspace() == other.window.workspace()
+            && self.window.app_id == other.window.app_id
+            && self.window.executable == other.window.executable
             && self.output_name == other.output_name
             && self.scale == other.scale
             && same_rect(self.output, other.output)
@@ -82,12 +77,14 @@ pub(crate) struct Controller {
     pub(crate) active: Option<Sample>,
     generation: u64,
     inflight: bool,
+    requester: Option<RequestConnection>,
 }
 
 impl Controller {
     pub(crate) fn close(&mut self) {
         self.offer.take();
         self.active.take();
+        self.requester.take();
         self.generation = self.generation.wrapping_add(1);
         self.inflight = false;
     }
@@ -126,9 +123,13 @@ impl Controller {
         tx: mpsc::Sender<Message>,
     ) {
         match purpose {
-            Purpose::Offer if self.offer.is_some() || self.active.is_some() => return,
+            Purpose::Offer
+                if self.requester.is_none() || self.offer.is_some() || self.active.is_some() =>
+            {
+                return;
+            }
             Purpose::Approve if self.offer.is_none() => return,
-            Purpose::Invoke | Purpose::Observe if self.active.is_none() => return,
+            Purpose::Observe if self.active.is_none() => return,
             _ => {}
         }
         if self.inflight {
@@ -162,7 +163,7 @@ async fn observe(socket: std::path::PathBuf) -> Result<Sample, String> {
         .await
         .map_err(|e| e.to_string())?;
     let monitors: Vec<Monitor> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    let window = observe_reviewed_window(CALCULATOR_APP, Path::new(CALCULATOR))
+    let window = observe_selectable_window()
         .await
         .map_err(|e| e.to_string())?;
     let m = monitors
@@ -184,13 +185,16 @@ async fn observe(socket: std::path::PathBuf) -> Result<Sample, String> {
         m.width as f32 / m.scale as f32,
         m.height as f32 / m.scale as f32,
     );
+    if output.width < 640.0 || output.height < 168.0 {
+        return Err("output cannot display the full consent and Stop controls".into());
+    }
     let b = window.bounds;
     if b.x < output.x
         || b.y < output.y
         || b.x + b.width > output.x + output.width
         || b.y + b.height > output.y + output.height
     {
-        return Err("calculator window crosses the output boundary".into());
+        return Err("selected window crosses the output boundary".into());
     }
     Ok(Sample {
         window,
@@ -200,40 +204,19 @@ async fn observe(socket: std::path::PathBuf) -> Result<Sample, String> {
     })
 }
 
-fn adapter(sample: &Sample, socket: &Path) -> Option<Command> {
-    let stat = std::fs::symlink_metadata(socket).ok()?;
-    let target = sample.window.target();
-    if !target
-        .compositor
-        .ends_with(&format!(":{}:{}", stat.dev(), stat.ino()))
-    {
-        return None;
-    }
-    let mut command = Command::new("/usr/bin/python3");
-    command
-        .args(["-I", "-B", "-c", include_str!("handoff_calculator.py")])
-        .arg(socket)
-        .args([
-            stat.dev().to_string(),
-            stat.ino().to_string(),
-            target.pid.to_string(),
-            target.process_start.to_string(),
-            target.surface.to_string(),
-            sample.window.workspace().to_string(),
-            std::process::id().to_string(),
-        ])
-        // Do not forward a module search path, desktop injection socket or user
-        // startup hooks. Only the accessibility session bus is necessary.
-        .env_clear();
-    if let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
-        command.env("DBUS_SESSION_BUS_ADDRESS", bus);
-    } else {
-        return None;
-    }
-    Some(command)
-}
-
 impl AppState {
+    pub(crate) fn request_semantic_window(&mut self, conn: RequestConnection) {
+        if self.handoff.offer.is_some()
+            || self.handoff.active.is_some()
+            || self.handoff.inflight
+            || !conn.still_waiting()
+        {
+            return;
+        }
+        self.handoff.requester = Some(conn);
+        self.request_handoff_observation(Purpose::Offer);
+    }
+
     pub(crate) fn request_handoff_observation(&mut self, purpose: Purpose) {
         self.handoff
             .schedule(purpose, self.hypr_socket.clone(), self.handoff_tx.clone());
@@ -245,6 +228,11 @@ impl AppState {
             .offer
             .as_ref()
             .is_some_and(|o| Instant::now() >= o.expires)
+            || self
+                .handoff
+                .requester
+                .as_ref()
+                .is_some_and(|req| !req.still_waiting())
         {
             self.stop_visible_handoff();
         }
@@ -267,8 +255,8 @@ impl AppState {
         let fresh = match result {
             Ok(fresh) => fresh,
             Err(reason) => {
-                if matches!(purpose, Purpose::Offer | Purpose::Approve | Purpose::Invoke) {
-                    warn!(%reason, "Calculator handoff refused");
+                if matches!(purpose, Purpose::Offer | Purpose::Approve) {
+                    warn!(%reason, "Window handoff refused");
                 }
                 self.stop_visible_handoff();
                 return;
@@ -276,18 +264,39 @@ impl AppState {
         };
         let now = Instant::now();
         match purpose {
-            Purpose::Offer => match OfferOverlay::new(self, qh, &fresh.output_name, fresh.scale) {
-                Ok(overlay) => {
-                    self.handoff.offer = Some(Offer {
-                        overlay,
-                        grant: PendingLocalGrant::new(&fresh.window, now),
-                        initial: fresh,
-                        expires: now + Duration::from_secs(20),
-                    });
-                    info!("Calculator handoff awaiting a local Allow click");
+            Purpose::Offer => {
+                let Some(conn) = self
+                    .handoff
+                    .requester
+                    .as_ref()
+                    .filter(|req| req.still_waiting())
+                else {
+                    self.stop_visible_handoff();
+                    return;
+                };
+                match OfferOverlay::new(
+                    self,
+                    qh,
+                    &fresh.output_name,
+                    fresh.scale,
+                    conn.scope,
+                    fresh.window.app_id.clone(),
+                ) {
+                    Ok(overlay) => {
+                        self.handoff.offer = Some(Offer {
+                            overlay,
+                            grant: PendingLocalGrant::new(&fresh.window, now),
+                            initial: fresh,
+                            expires: now + Duration::from_secs(20),
+                        });
+                        info!("Window handoff awaiting a local Allow click");
+                    }
+                    Err(err) => {
+                        warn!(%err, "could not display window handoff offer");
+                        self.stop_visible_handoff();
+                    }
                 }
-                Err(err) => warn!(%err, "could not display Calculator handoff offer"),
-            },
+            }
             Purpose::Approve => {
                 let Some(offer) = self.handoff.offer.take() else {
                     return;
@@ -298,25 +307,28 @@ impl AppState {
                     self.stop_visible_handoff();
                     return;
                 }
-                let Some(command) = adapter(&fresh, &self.hypr_socket) else {
+                let Some(conn) = self.handoff.requester.take() else {
+                    self.stop_visible_handoff();
                     return;
                 };
-                let mut broker = LocalHandoffBroker::default();
-                if let Err(err) = broker.start_local(
-                    fresh.window.target().clone(),
-                    "Sentinel".into(),
-                    LEASE,
-                    now,
-                    fresh.window.observation(),
-                    command,
-                ) {
-                    warn!(%err, "could not start Calculator handoff writer");
+                let Some(command) =
+                    handoff_protocol::adapter(&fresh.window, &self.hypr_socket, conn.scope)
+                else {
+                    self.stop_visible_handoff();
                     return;
-                }
+                };
+                let backend = match SemanticSession::new(&fresh.window, conn, command, now) {
+                    Ok(session) => session,
+                    Err(err) => {
+                        warn!(%err, "could not open local window handoff");
+                        self.stop_visible_handoff();
+                        return;
+                    }
+                };
                 match HandoffOverlay::new(
                     self,
                     qh,
-                    broker,
+                    backend,
                     &fresh.output_name,
                     fresh.output,
                     Some(fresh.window.bounds),
@@ -329,12 +341,15 @@ impl AppState {
                             fresh.window.workspace(),
                         )));
                         self.handoff.active = Some(fresh);
-                        info!("Calculator handoff granted by local pointer");
+                        info!("Window handoff granted by local pointer");
                     }
-                    Err(err) => warn!(%err, "could not display active handoff"),
+                    Err(err) => {
+                        warn!(%err, "could not display active handoff");
+                        self.stop_visible_handoff();
+                    }
                 }
             }
-            Purpose::Invoke | Purpose::Observe => {
+            Purpose::Observe => {
                 if !self
                     .handoff
                     .active
@@ -348,24 +363,12 @@ impl AppState {
                     self.stop_visible_handoff();
                     return;
                 };
-                overlay.broker.reconcile(now, fresh.window.observation());
-                if overlay.expired() {
-                    self.stop_visible_handoff();
-                    return;
-                }
-                if overlay.update_bounds(fresh.window.bounds).is_err()
-                    || overlay.update_receipt(now).is_err()
+                if overlay.expired()
+                    || overlay.update_bounds(fresh.window.bounds).is_err()
+                    || overlay.reconcile(now, &fresh.window).is_err()
                 {
                     self.stop_visible_handoff();
                     return;
-                }
-                if matches!(purpose, Purpose::Invoke) {
-                    if let Err(err) = overlay.invoke_clear(now, fresh.window.observation()) {
-                        warn!(%err, "Calculator Clear was not dispatched");
-                        self.stop_visible_handoff();
-                        return;
-                    }
-                    info!("Calculator Clear sent to scoped adapter");
                 }
                 self.app
                     .set_handoff_workspace(Some((&fresh.output_name, fresh.window.workspace())));

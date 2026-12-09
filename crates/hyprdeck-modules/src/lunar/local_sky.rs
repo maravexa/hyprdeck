@@ -1,6 +1,6 @@
 //! Low-precision airless positions of the Moon and Sun, not an optical visibility forecast.
 //! Orbital elements and lunar perturbation series: Paul Schlyter, sections 3–12,
-//! https://stjarnhimlen.se/comp/ppcomp.html . Validated against JPL Horizons
+//! <https://stjarnhimlen.se/comp/ppcomp.html>. Validated against JPL Horizons
 //! DE441 observer azimuth/elevation, quantity 4, APPARENT=AIRLESS (tests below).
 //! All angles inside the orbital series are degrees; all distances are Earth equatorial radii.
 

@@ -281,20 +281,25 @@ impl PowerProfiles {
         }
         for (profile, button) in self.buttons(bounds) {
             let active = self.snapshot.active == Some(profile);
-            draw::fill_rounded_rect(canvas, button, p.selection, 6.);
-            if self.hover == Some(profile) {
-                draw::paint_hover(canvas, button, theme, 6.);
-            }
-            if active {
-                draw::stroke_rounded_rect(canvas, button, p.accent, 6., 1.4);
-            }
+            let ink = draw::paint_control(
+                canvas,
+                button,
+                theme,
+                if active {
+                    draw::ControlRole::Selected
+                } else {
+                    draw::ControlRole::Secondary
+                },
+                self.hover == Some(profile),
+                false,
+            );
             draw::draw_text_centered(
                 canvas,
                 profile.label(),
                 button.inset(2., 0., 2., 0.),
                 font,
                 12.,
-                if active { p.accent } else { p.foreground },
+                ink,
             );
         }
     }

@@ -498,23 +498,26 @@ impl SaverPreview {
         theme: &ThemeContext,
         rect: Rect,
         label: &str,
-        enabled: bool,
+        role: draw::ControlRole,
     ) {
         if rect.width < 1. {
             return;
         }
-        let p = &theme.colors.drawer;
-        draw::fill_rounded_rect(canvas, rect, p.selection, 5.);
-        if enabled && self.hover.is_some_and(|point| rect.contains(point)) {
-            draw::paint_hover(canvas, rect, theme, 5.);
-        }
+        let ink = draw::paint_control(
+            canvas,
+            rect,
+            theme,
+            role,
+            self.hover.is_some_and(|point| rect.contains(point)),
+            false,
+        );
         draw::draw_text_ellipsis(
             canvas,
             label,
             rect.inset(0., 9., 0., 9.),
             &theme.fonts.family,
             13.,
-            if enabled { p.foreground } else { p.muted },
+            ink,
         );
     }
 
@@ -526,7 +529,7 @@ impl SaverPreview {
         next: bool,
         enabled: bool,
     ) {
-        self.paint_button(canvas, theme, rect, "", enabled);
+        self.paint_button(canvas, theme, rect, "", secondary_when(enabled));
         let p = &theme.colors.drawer;
         let color = if enabled { p.foreground } else { p.muted };
         let c = rect.center();
@@ -550,6 +553,14 @@ impl SaverPreview {
         self.catalog_request = None;
         self.requested = false;
         // Keep the transient choice while this drawer exists, even after collapse.
+    }
+}
+
+fn secondary_when(enabled: bool) -> draw::ControlRole {
+    if enabled {
+        draw::ControlRole::Secondary
+    } else {
+        draw::ControlRole::Disabled
     }
 }
 
@@ -620,7 +631,7 @@ impl PopupContent for SaverPreview {
                 theme,
                 row[1],
                 state.map_or("—", |(_, selected)| selected),
-                state.is_some(),
+                secondary_when(state.is_some()),
             );
             self.paint_arrow(
                 canvas,
@@ -635,16 +646,21 @@ impl PopupContent for SaverPreview {
             (true, "Edit", true),
         ] {
             let rect = Self::button(bounds, edit);
-            self.paint_button(canvas, theme, rect, "", enabled);
+            let role = if !edit && enabled {
+                draw::ControlRole::Primary
+            } else {
+                secondary_when(enabled)
+            };
+            let ink = draw::paint_control(
+                canvas,
+                rect,
+                theme,
+                role,
+                self.hover.is_some_and(|point| rect.contains(point)),
+                false,
+            );
             if rect.width > 24. {
-                draw::draw_text_centered(
-                    canvas,
-                    label,
-                    rect,
-                    font,
-                    13.,
-                    if enabled { p.foreground } else { p.muted },
-                );
+                draw::draw_text_centered(canvas, label, rect, font, 13., ink);
             }
         }
         if let Some((field, offset)) = self.menu
@@ -655,10 +671,17 @@ impl PopupContent for SaverPreview {
             draw::stroke_rounded_rect(canvas, menu, p.accent, 6., 1.);
             for (i, name) in items.iter().skip(offset).take(4).enumerate() {
                 let rect = Self::menu_item(bounds, i);
-                self.paint_button(canvas, theme, rect, name, true);
-                if name == selected {
-                    draw::stroke_rounded_rect(canvas, rect, p.accent, 5., 1.);
-                }
+                self.paint_button(
+                    canvas,
+                    theme,
+                    rect,
+                    name,
+                    if name == selected {
+                        draw::ControlRole::Selected
+                    } else {
+                        draw::ControlRole::Secondary
+                    },
+                );
             }
             if items.len() > 4 {
                 let rect = Self::menu_item(bounds, 4);
@@ -668,14 +691,14 @@ impl PopupContent for SaverPreview {
                     theme,
                     Rect::new(rect.x, rect.y, half, rect.height),
                     "‹ Prev",
-                    offset > 0,
+                    secondary_when(offset > 0),
                 );
                 self.paint_button(
                     canvas,
                     theme,
                     Rect::new(rect.x + half, rect.y, half, rect.height),
                     "Next ›",
-                    offset + 4 < items.len(),
+                    secondary_when(offset + 4 < items.len()),
                 );
             }
         }
@@ -1375,19 +1398,18 @@ impl ControlsDrawer {
         selected: bool,
         hovered: bool,
     ) {
-        draw::fill_rounded_rect(
+        let ink = draw::paint_control(
             canvas,
             button,
+            theme,
             if selected {
-                theme.colors.drawer.selection
+                draw::ControlRole::Selected
             } else {
-                crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.)
+                draw::ControlRole::Secondary
             },
-            6.,
+            hovered,
+            false,
         );
-        if hovered {
-            draw::paint_hover(canvas, button, theme, 6.);
-        }
         let padding = (HEADER_BUTTON - HEADER_ICON) / 2.;
         let bounds = button.inset(padding, padding, padding, padding);
         let center = bounds.center();
@@ -1415,12 +1437,7 @@ impl ControlsDrawer {
                 shape.push_circle(center.x, center.y, 5.4);
                 if let Some(path) = shape.finish() {
                     let mut paint = tiny_skia::Paint::default();
-                    paint.set_color_rgba8(
-                        theme.colors.drawer.accent[0],
-                        theme.colors.drawer.accent[1],
-                        theme.colors.drawer.accent[2],
-                        theme.colors.drawer.accent[3],
-                    );
+                    paint.set_color_rgba8(ink[0], ink[1], ink[2], ink[3]);
                     paint.anti_alias = true;
                     canvas.fill_path(
                         &path,
@@ -1450,12 +1467,7 @@ impl ControlsDrawer {
                 shape.line_to(center.x + 7. + offset, center.y - 1.);
                 if let Some(path) = shape.finish() {
                     let mut paint = tiny_skia::Paint::default();
-                    paint.set_color_rgba8(
-                        theme.colors.drawer.accent[0],
-                        theme.colors.drawer.accent[1],
-                        theme.colors.drawer.accent[2],
-                        theme.colors.drawer.accent[3],
-                    );
+                    paint.set_color_rgba8(ink[0], ink[1], ink[2], ink[3]);
                     paint.anti_alias = true;
                     canvas.stroke_path(
                         &path,
@@ -1478,13 +1490,8 @@ impl ControlsDrawer {
                     },
                     3.,
                 );
-                draw::stroke_rounded_rect(canvas, body, theme.colors.drawer.accent, 3., 2.2);
-                draw::fill_circle(
-                    canvas,
-                    Point::new(center.x, center.y + 6.5),
-                    2.,
-                    theme.colors.drawer.accent,
-                );
+                draw::stroke_rounded_rect(canvas, body, ink, 3., 2.2);
+                draw::fill_circle(canvas, Point::new(center.x, center.y + 6.5), 2., ink);
             }
         }
     }
@@ -2192,6 +2199,47 @@ mod tests {
             icon_padding: 2.,
             verbose_text_padding: 2.,
             module_styles: ResolvedModuleStyles::default(),
+        }
+    }
+
+    #[test]
+    fn midnight_controls_separate_activation_selection_focus_and_disabled_hover() {
+        let theme = theme();
+        let p = theme.colors.drawer;
+        let bounds = Rect::new(2., 2., 60., 24.);
+        for scale in [1, 2] {
+            let sample = |role, hovered, focused| {
+                let mut pm = Pixmap::new(64 * scale, 28 * scale).unwrap();
+                let ink = hyprdeck_core::popup::with_scale(scale as f32, || {
+                    draw::paint_control(&mut pm, bounds, &theme, role, hovered, focused)
+                });
+                (pm, ink)
+            };
+            let px = |f: &Pixmap, x, y| {
+                let c = f.pixel(x * scale, y * scale).unwrap();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            };
+            use draw::ControlRole::{Disabled, Primary, Secondary, Selected};
+            let (regular, ink) = sample(Secondary, false, false);
+            assert_eq!(ink, p.foreground);
+            assert_eq!(px(&regular, 30, 12), p.surface);
+            let (primary, ink) = sample(Primary, false, false);
+            assert_eq!(ink, p.control_primary_ink);
+            assert_eq!(px(&primary, 30, 12), p.accent);
+            let (selected, ink) = sample(Selected, false, false);
+            assert_eq!(ink, p.foreground);
+            assert_eq!(px(&selected, 30, 12), p.selection);
+            assert_eq!(px(&selected, 30, 23), p.accent);
+            let (focus, _) = sample(Selected, false, true);
+            assert_eq!(px(&focus, 30, 2), p.accent);
+            assert_eq!(px(&focus, 30, 3), p.background);
+            assert_eq!(px(&focus, 30, 20), p.accent);
+            let (hover, _) = sample(Secondary, true, false);
+            assert!(px(&hover, 30, 12)[2] < p.surface[2]);
+            let (disabled, ink) = sample(Disabled, false, false);
+            assert_eq!(ink, p.muted);
+            let (attempted, _) = sample(Disabled, true, true);
+            assert_eq!(disabled.data(), attempted.data());
         }
     }
 

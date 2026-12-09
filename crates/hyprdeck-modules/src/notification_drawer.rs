@@ -384,29 +384,20 @@ impl Drawer {
             let (open, dismiss) = Self::buttons(r);
             let enabled = self.history.can_open(card.key);
             draw::fill_rounded_rect(canvas, dismiss, DISMISS_BUTTON, 5.);
-            draw::fill_rounded_rect(
+            let ink = draw::paint_control(
                 canvas,
                 open,
+                theme,
                 if enabled {
-                    theme.colors.drawer.selection
+                    draw::ControlRole::Primary
                 } else {
-                    theme.colors.drawer.surface
+                    draw::ControlRole::Disabled
                 },
-                5.,
+                false,
+                false,
             );
             draw::draw_text_centered(canvas, "×  Dismiss", dismiss, font, 13., DISMISS_INK);
-            draw::draw_text_centered(
-                canvas,
-                "Open",
-                open,
-                font,
-                13.,
-                if enabled {
-                    theme.colors.drawer.accent
-                } else {
-                    theme.colors.drawer.muted
-                },
-            );
+            draw::draw_text_centered(canvas, "Open", open, font, 13., ink);
         }
     }
 }

@@ -99,6 +99,73 @@ pub(crate) fn paint_hover_with_ink(canvas: &mut Pixmap, bounds: Rect, ink: Color
     hyprdeck_core::render::paint_hover(canvas, bounds, ink, radius);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ControlRole {
+    Secondary,
+    Primary,
+    Selected,
+    Disabled,
+}
+
+/// Draw the control before its label. Keyboard focus and selection intentionally
+/// occupy different shapes, and hover never substitutes for either one.
+pub(crate) fn paint_control(
+    canvas: &mut Pixmap,
+    bounds: Rect,
+    theme: &ThemeContext,
+    role: ControlRole,
+    hovered: bool,
+    keyboard_focus: bool,
+) -> Color {
+    let colors = &theme.colors.drawer;
+    let face = match role {
+        ControlRole::Primary => colors.accent,
+        ControlRole::Selected => colors.selection,
+        ControlRole::Secondary => colors.surface,
+        ControlRole::Disabled => dim_color(colors.surface, 0.5),
+    };
+    let focus = keyboard_focus && role != ControlRole::Disabled;
+    let face_bounds = if focus {
+        bounds.inset(3., 3., 3., 3.)
+    } else {
+        bounds
+    };
+    fill_rounded_rect(canvas, face_bounds, face, 5.);
+    if hovered && role != ControlRole::Disabled {
+        fill_rounded_rect(canvas, face_bounds, [0, 0, 0, 33], 5.);
+        stroke_rounded_rect(canvas, face_bounds, colors.control_border, 5., 1.);
+    }
+    if role == ControlRole::Selected {
+        let width = (face_bounds.width * 0.48).min(56.);
+        fill_rounded_rect(
+            canvas,
+            Rect::new(
+                face_bounds.center().x - width / 2.,
+                face_bounds.y + face_bounds.height - 4.,
+                width,
+                2.,
+            ),
+            colors.accent,
+            1.,
+        );
+    }
+    if focus {
+        stroke_rounded_rect(
+            canvas,
+            bounds.inset(1., 1., 1., 1.),
+            colors.background,
+            5.,
+            2.,
+        );
+        stroke_rounded_rect(canvas, bounds, colors.accent, 6., 1.);
+    }
+    match role {
+        ControlRole::Primary => colors.control_primary_ink,
+        ControlRole::Disabled => colors.muted,
+        _ => colors.foreground,
+    }
+}
+
 pub(crate) enum DetailCardState {
     Resting,
     Hovered,
@@ -117,7 +184,7 @@ pub(crate) fn paint_detail_card(
     let fill = if matches!(state, DetailCardState::DragTarget) {
         dim_color(colors.selection, 245. / 255.)
     } else {
-        dim_color(colors.surface, 235. / 255.)
+        dim_color(colors.card_background, 235. / 255.)
     };
     fill_rounded_rect(canvas, bounds, fill, RADIUS);
     if matches!(state, DetailCardState::Hovered) {

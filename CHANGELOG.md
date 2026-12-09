@@ -24,6 +24,9 @@ Coordinated HyprSuite release with [HyprCube 0.2.0](https://github.com/maravexa/
 
 - Vexa is the default panel theme, with matching accent colors for the bars,
   drawers, and taskbar. App and workspace controls share the same hover style.
+- Drawer tabs, secondary actions, and keyboard focus use distinct states under
+  the shared Midnight Instrument styling. Orange agent and red dismiss colors
+  remain semantic exceptions.
 - Notification popups and history share the same card design, with actions
   when the originating app provides them and a dedicated Clear All control.
 - Desktop notifications use the unified zbus 6 API and retain Rust 1.89 support;

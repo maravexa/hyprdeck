@@ -542,20 +542,21 @@ impl PopupContent for RunDrawer {
             };
             let app = &self.apps[*index];
             let row = Self::row(bounds, i);
-            draw::fill_rounded_rect(
+            let selected = self.selection == visible;
+            draw::paint_control(
                 canvas,
                 row,
-                if self.selection == visible {
-                    theme.colors.drawer.selection
+                theme,
+                if selected {
+                    draw::ControlRole::Selected
                 } else {
-                    crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.)
+                    draw::ControlRole::Secondary
                 },
-                5.,
+                self.pointer == Some(visible),
+                selected && self.pointer.is_none(),
             );
-            if self.pointer == Some(visible) {
-                draw::paint_hover(canvas, row, theme, 5.);
-            } else if self.selection == visible {
-                draw::stroke_rounded_rect(canvas, row, theme.colors.drawer.accent, 5., 1.);
+            if self.pressed == Some(visible) && self.pointer == Some(visible) {
+                draw::fill_rounded_rect(canvas, row.inset(2., 2., 2., 2.), [0, 0, 0, 36], 4.);
             }
             self.draw_icon(
                 theme,
@@ -597,7 +598,14 @@ impl PopupContent for RunDrawer {
 
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
         match *event {
-            InputEvent::KeyPress { key, modifiers } => self.handle_key(key, modifiers),
+            InputEvent::KeyPress { key, modifiers } => {
+                let result = self.handle_key(key, modifiers);
+                if !matches!(result, PopupEventResult::Ignored) {
+                    self.pointer = None;
+                    self.pressed = None;
+                }
+                result
+            }
             InputEvent::MouseMove { x, y } => {
                 let prev = self.pointer;
                 self.pointer = self.hit(bounds, x, y);

@@ -971,21 +971,21 @@ impl PopupContent for WorkspaceDefaults {
             );
         }
         for cell in self.controls(bounds) {
-            if cell.enabled && self.hover == Some(cell.id) {
-                hyprdeck_core::render::paint_hover(canvas, cell.rect, c.accent, 6.);
-            } else if cell.enabled {
-                draw::fill_rounded_rect(canvas, cell.rect, draw::dim_color(c.accent, 0.11), 6.);
-            }
-            if cell.selected && cell.enabled {
-                draw::stroke_rounded_rect(canvas, cell.rect, c.accent, 6., 1.);
-            }
-            let ink = if !cell.enabled {
-                c.muted
+            let role = if !cell.enabled {
+                draw::ControlRole::Disabled
             } else if cell.selected {
-                c.accent
+                draw::ControlRole::Selected
             } else {
-                c.foreground
+                draw::ControlRole::Secondary
             };
+            let ink = draw::paint_control(
+                canvas,
+                cell.rect,
+                theme,
+                role,
+                self.hover == Some(cell.id),
+                false,
+            );
             draw::draw_text_centered(canvas, cell.label, cell.rect, font, 12., ink);
         }
         let note = self.snapshot.error.unwrap_or_else(|| {

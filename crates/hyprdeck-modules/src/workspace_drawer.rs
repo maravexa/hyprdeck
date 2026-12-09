@@ -173,6 +173,8 @@ impl PanelModule for WorkspaceDrawerModule {
         Some(Box::new(AppsDrawer {
             apps,
             daemons: None,
+            tab_hover: None,
+            tab_focus: false,
         }))
     }
 }
@@ -180,6 +182,8 @@ impl PanelModule for WorkspaceDrawerModule {
 struct AppsDrawer {
     apps: WorkspaceDrawer,
     daemons: Option<crate::daemons::DaemonsDrawer>,
+    tab_hover: Option<usize>,
+    tab_focus: bool,
 }
 
 impl AppsDrawer {
@@ -246,28 +250,19 @@ impl PopupContent for AppsDrawer {
         for (i, label) in ["Apps", "Daemons"].into_iter().enumerate() {
             let selected = (i == 1) == self.daemons.is_some();
             let tab = Self::tab(bounds, i);
-            draw::fill_rounded_rect(
+            let ink = draw::paint_control(
                 canvas,
                 tab,
+                theme,
                 if selected {
-                    colors.selection
+                    draw::ControlRole::Selected
                 } else {
-                    colors.surface
+                    draw::ControlRole::Secondary
                 },
-                6.,
+                self.tab_hover == Some(i),
+                selected && self.tab_focus,
             );
-            draw::draw_text_centered(
-                canvas,
-                label,
-                tab,
-                &theme.fonts.family,
-                22.,
-                if selected {
-                    colors.accent
-                } else {
-                    colors.foreground
-                },
-            );
+            draw::draw_text_centered(canvas, label, tab, &theme.fonts.family, 20., ink);
         }
         match &self.daemons {
             Some(drawer) => drawer.render(canvas, theme, Self::body(bounds)),
@@ -282,6 +277,7 @@ impl PopupContent for AppsDrawer {
             && modifiers & keymod::CTRL != 0
         {
             self.switch(self.daemons.is_none());
+            self.tab_focus = true;
             return PopupEventResult::Handled;
         }
         if let InputEvent::MouseRelease {
@@ -292,11 +288,27 @@ impl PopupContent for AppsDrawer {
             && let Some(i) = (0..2).find(|&i| Self::tab(bounds, i).contains(Point::new(x, y)))
         {
             self.switch(i == 1);
+            self.tab_focus = false;
             return PopupEventResult::Handled;
         }
-        match &mut self.daemons {
+        let tabs_changed = match *event {
+            InputEvent::MouseMove { x, y } => {
+                let hovered = (0..2).find(|&i| Self::tab(bounds, i).contains(Point::new(x, y)));
+                std::mem::replace(&mut self.tab_hover, hovered) != hovered
+            }
+            InputEvent::KeyPress { .. } | InputEvent::MouseRelease { .. } => {
+                std::mem::take(&mut self.tab_focus)
+            }
+            _ => false,
+        };
+        let result = match &mut self.daemons {
             Some(drawer) => drawer.handle_event(event, Self::body(bounds)),
             None => self.apps.handle_event(event, Self::body(bounds)),
+        };
+        if tabs_changed && matches!(result, PopupEventResult::Ignored) {
+            PopupEventResult::Handled
+        } else {
+            result
         }
     }
     fn update(&mut self) -> bool {
@@ -306,10 +318,12 @@ impl PopupContent for AppsDrawer {
         }
     }
     fn pointer_left(&mut self) -> bool {
-        match &mut self.daemons {
+        let hover_changed = self.tab_hover.take().is_some();
+        let body_changed = match &mut self.daemons {
             Some(drawer) => drawer.pointer_left(),
             None => self.apps.pointer_left(),
-        }
+        };
+        hover_changed || body_changed
     }
 }
 
@@ -827,16 +841,20 @@ impl PopupContent for WorkspaceDrawer {
                 Entry::Window(i) => {
                     let w = &self.snapshot.windows[*i];
                     let meta = &self.apps[&w.class];
-                    let bg = if self.selected.as_deref() == Some(&w.address) {
-                        theme.colors.drawer.selection
-                    } else {
-                        crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.)
-                    };
+                    let selected = self.selected.as_deref() == Some(&w.address);
                     let card = r.inset(2., 0., 2., 0.);
-                    draw::fill_rounded_rect(canvas, card, bg, 5.);
-                    if self.hover.as_deref() == Some(&w.address) {
-                        draw::paint_hover(canvas, card, theme, 5.);
-                    }
+                    draw::paint_control(
+                        canvas,
+                        card,
+                        theme,
+                        if selected {
+                            draw::ControlRole::Selected
+                        } else {
+                            draw::ControlRole::Secondary
+                        },
+                        self.hover.as_deref() == Some(&w.address),
+                        selected && self.hover.is_none(),
+                    );
                     let icon = Rect::new(r.x + 9., r.center().y - 15., 30., 30.);
                     let is_preview = r.height == PREVIEW_ROW;
                     if is_preview {

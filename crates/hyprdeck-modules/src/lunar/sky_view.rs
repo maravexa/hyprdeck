@@ -94,29 +94,22 @@ fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &Observer
 }
 
 pub(crate) fn render_picker(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: &ObserverPicker) {
-    render_utils::fill_rounded_rect(
-        pm,
-        r,
-        if o.open {
-            t.colors.drawer.accent
-        } else {
-            t.colors.drawer.separator
-        },
-        5.,
-    );
-    render_utils::fill_rounded_rect(
-        pm,
-        Rect::new(r.x + 1., r.y + 1., r.width - 2., r.height - 2.),
-        t.colors.drawer.background,
-        4.,
-    );
+    let role = if o.open {
+        render_utils::ControlRole::Selected
+    } else {
+        render_utils::ControlRole::Secondary
+    };
+    let ink = render_utils::paint_control(pm, r, t, role, false, o.open);
+    if !o.open {
+        render_utils::stroke_rounded_rect(pm, r, t.colors.drawer.control_border, 5., 1.);
+    }
     render_utils::draw_text_ellipsis(
         pm,
         &o.current().label,
         Rect::new(r.x + 7., r.y, r.width - 14., r.height),
         &t.fonts.family,
         12.,
-        t.colors.drawer.foreground,
+        ink,
     );
 }
 
@@ -495,6 +488,47 @@ impl LunarPopup {
         if b.width < 180. || b.height < 42. {
             return;
         }
+        // Cosmic Text glyphs can have ink beyond their nominal text advance.
+        // A local layer clips that ink, antialiasing and overlays to the card
+        // at native pixel density without erasing neighboring drawer content.
+        let scale = hyprdeck_core::popup::raster_scale();
+        let clip = |edge: f32, limit: u32| (edge * scale).ceil().clamp(0., limit as f32) as u32;
+        let x = clip(b.x, pm.width());
+        let y = clip(b.y, pm.height());
+        let width = clip(b.x + b.width, pm.width()).saturating_sub(x);
+        let height = clip(b.y + b.height, pm.height()).saturating_sub(y);
+        if width == pm.width() && height == pm.height() {
+            self.paint_local_sky(pm, t, b, o, picker);
+            return;
+        }
+        let Some(mut layer) = Pixmap::new(width, height) else {
+            return;
+        };
+        let local = Rect::new(
+            b.x - x as f32 / scale,
+            b.y - y as f32 / scale,
+            b.width,
+            b.height,
+        );
+        self.paint_local_sky(&mut layer, t, local, o, picker);
+        pm.draw_pixmap(
+            x as i32,
+            y as i32,
+            layer.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
+    }
+
+    fn paint_local_sky(
+        &self,
+        pm: &mut Pixmap,
+        t: &ThemeContext,
+        b: Rect,
+        o: &Observer,
+        picker: Option<&ObserverPicker>,
+    ) {
         let grouped = picker.is_none();
         let line = |pm: &mut Pixmap, p: Point, q: Point, color: Color, width: f32| {
             render_utils::draw_line(pm, p, q, color, width);
@@ -724,7 +758,7 @@ impl LunarPopup {
         }
         sky_marker(pm, mark, solar, self.phase_fraction);
         text(pm, "00:00", left - b.x - 13., 145., 32., 10., GRAY);
-        text(pm, "24:00", right - b.x - 13., 145., 32., 10., GRAY);
+        text(pm, "24:00", right - b.x - 24., 145., 32., 10., GRAY);
         text(
             pm,
             &peak,

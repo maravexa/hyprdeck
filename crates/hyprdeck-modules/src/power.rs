@@ -429,10 +429,14 @@ impl PowerPopup {
             if cell.width <= 0. {
                 continue;
             }
-            render_utils::fill_rounded_rect(canvas, cell, theme.colors.drawer.selection, 5.);
-            if hovered == Some(i) {
-                render_utils::paint_hover(canvas, cell, theme, 5.);
-            }
+            let ink = render_utils::paint_control(
+                canvas,
+                cell,
+                theme,
+                render_utils::ControlRole::Secondary,
+                hovered == Some(i),
+                false,
+            );
             let label_height = (cell.height * 0.29).min(20.);
             let icon_size = (cell.width * 0.55).min(32.);
             let icon = Rect::new(
@@ -441,7 +445,7 @@ impl PowerPopup {
                 icon_size,
                 icon_size,
             );
-            item.icon.render(canvas, icon, theme.colors.drawer.accent);
+            item.icon.render(canvas, icon, ink);
             render_utils::draw_text_centered(
                 canvas,
                 item.short_label,

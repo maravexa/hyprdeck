@@ -1021,6 +1021,9 @@ fn muted_color(color: Color, neutral: u8, alpha: u8) -> Color {
 #[derive(Debug, Copy, Clone)]
 pub struct DrawerColors {
     pub background: Color,
+    pub card_background: Color,
+    pub control_border: Color,
+    pub control_primary_ink: Color,
     pub surface: Color,
     pub foreground: Color,
     pub accent: Color,
@@ -1035,6 +1038,9 @@ impl Default for DrawerColors {
     fn default() -> Self {
         Self {
             background: [11, 21, 43, 255],
+            card_background: [21, 34, 56, 255],
+            control_border: [106, 128, 158, 255],
+            control_primary_ink: [11, 21, 43, 255],
             surface: [29, 42, 66, 255],
             foreground: [229, 239, 255, 255],
             accent: [106, 222, 250, 255],

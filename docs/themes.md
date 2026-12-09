@@ -92,3 +92,16 @@ stops for the panel background, drawer background, accent, and foreground.
 The saved Appearance colors take precedence over the installed Vexa preset.
 The command can run without Wayland or a running panel. Missing colors or
 a different theme give an empty response.
+
+## Midnight Instrument controls
+
+Drawers use neutral faces for secondary actions, tinted faces with a cyan
+indicator for selected controls, and a separate outline for keyboard focus.
+A filled accent face is reserved for the primary action in a local context.
+The bar, notification severity, and agent notification colors are unchanged.
+
+HyprCube's shared v1 appearance document can supply optional
+`card_background`, `control_border`, and `control_primary_ink` colors.
+For legacy documents these fall back to the existing `background`, `overlay`,
+and `background` values respectively. Standalone HyprDeck includes defaults
+for the Vexa look.

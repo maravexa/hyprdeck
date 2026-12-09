@@ -121,6 +121,19 @@ fn apply_colors(
     };
     style.drawer = Some(DrawerColors {
         background: parse(&colors.background),
+        card_background: parse(
+            colors
+                .card_background
+                .as_ref()
+                .unwrap_or(&colors.background),
+        ),
+        control_border: parse(colors.control_border.as_ref().unwrap_or(&colors.overlay)),
+        control_primary_ink: parse(
+            colors
+                .control_primary_ink
+                .as_ref()
+                .unwrap_or(&colors.background),
+        ),
         foreground: parse(&colors.foreground),
         accent: parse(&colors.accent),
         surface: parse(&colors.surface),
@@ -246,7 +259,11 @@ mod palette_tests {
         );
         let style = theme.style.unwrap();
         assert_eq!(style.background_color.as_deref(), Some("#2e3436"));
-        assert_eq!(style.drawer.unwrap().emphasis, [0x6a, 0xde, 0xfa, 255]);
+        let drawer = style.drawer.unwrap();
+        assert_eq!(drawer.emphasis, [0x6a, 0xde, 0xfa, 255]);
+        assert_eq!(drawer.card_background, [0x15, 0x22, 0x38, 255]);
+        assert_eq!(drawer.control_border, [0x6a, 0x80, 0x9e, 255]);
+        assert_eq!(drawer.control_primary_ink, drawer.background);
         assert_eq!(
             theme.panels[1]
                 .module_styles
@@ -270,6 +287,9 @@ mod palette_tests {
         assert_eq!(drawer.emphasis, drawer.accent);
         assert_eq!(drawer.muted, drawer.separator);
         assert_eq!(drawer.selection, drawer.surface);
+        assert_eq!(drawer.card_background, drawer.background);
+        assert_eq!(drawer.control_border, drawer.separator);
+        assert_eq!(drawer.control_primary_ink, drawer.background);
     }
 
     #[test]

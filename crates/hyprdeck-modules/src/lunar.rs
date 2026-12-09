@@ -1028,28 +1028,33 @@ pub(crate) mod tests {
         let t = test_theme();
         let m = LunarModule::new(toml::from_str("").unwrap());
         let p = m.popup_content().unwrap();
-        for w in [300.0, 348.0, 376.0, 392.0] {
-            let b = Rect::new(13., 17., w, p.desired_size(&t).height);
-            let mut pm = Pixmap::new(430, 245).unwrap();
-            p.render(&mut pm, &t, b);
-            let mut hits = [0; 2];
-            for y in 0..pm.height() {
-                for x in 0..pm.width() {
-                    let pixel = pm.pixel(x, y).unwrap();
-                    if pixel.alpha() == 0 {
-                        continue;
-                    }
-                    let (x, y) = (x as f32, y as f32);
-                    assert!(x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
-                    if y > b.y + 98. && y < b.y + 162. {
-                        hits[usize::from(x > b.x + 130.)] += 1;
+        for scale in [1., 1.25, 2.] {
+            for w in [300.0, 348.0, 376.0, 392.0] {
+                let b = Rect::new(13.25, 17.5, w, p.desired_size(&t).height);
+                let mut pm = Pixmap::new((430. * scale) as u32, (245. * scale) as u32).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(13, 64, 100, 255));
+                hyprdeck_core::popup::with_scale(scale, || p.render(&mut pm, &t, b));
+                let mut hits = [0; 2];
+                for y in 0..pm.height() {
+                    for x in 0..pm.width() {
+                        let pixel = pm.pixel(x, y).unwrap();
+                        if [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
+                            == [13, 64, 100, 255]
+                        {
+                            continue;
+                        }
+                        let (x, y) = (x as f32 / scale, y as f32 / scale);
+                        assert!(x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
+                        if y > b.y + 98. && y < b.y + 162. {
+                            hits[usize::from(x > b.x + 130.)] += 1;
+                        }
                     }
                 }
+                assert!(
+                    hits.iter().all(|n| *n > 45),
+                    "both charts must paint; hits={hits:?}"
+                );
             }
-            assert!(
-                hits.iter().all(|n| *n > 45),
-                "both charts must paint; hits={hits:?}"
-            );
         }
     }
 

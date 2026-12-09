@@ -26,11 +26,8 @@ const CLEAR_PREVIEW_BORDER: [u8; 4] = [246, 92, 104, 255];
 const PULSE_SECONDS: f32 = 1.65;
 const PULSE_FRAME_SECONDS: f32 = 1. / 24.;
 const PULSE_DURATION: f32 = 5.;
-const INDICATOR_PULSE_SECONDS: f32 = 3.2;
-const INDICATOR_FRAME_SECONDS: f32 = 1. / 20.;
-const INDICATOR_DIM: [u8; 3] = [42, 161, 188];
-const INDICATOR_BRIGHT: [u8; 3] = [114, 238, 255];
-const INDICATOR_STEPS: u8 = 100;
+const BADGE_INK: [u8; 4] = [114, 238, 255, 255];
+const BADGE_BG: [u8; 4] = [10, 27, 48, 255];
 
 fn preview_border(seconds: f32) -> [u8; 4] {
     let mut color = CLEAR_PREVIEW_BORDER;
@@ -43,41 +40,35 @@ const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
 #[derive(Default)]
 pub struct NotificationWidget {
     history: NotificationHistory,
-    has_history: bool,
-    reduced_motion: bool,
-    pulse_phase: f32,
-    pulse_frame: f32,
-    pulse_level: u8,
+    count: usize,
 }
 
 impl NotificationWidget {
-    fn refresh_presence(&mut self) -> bool {
-        let has_history = !self.history.snapshot().1.is_empty();
-        if self.has_history == has_history {
-            return false;
-        }
-        self.has_history = has_history;
-        self.pulse_phase = 0.;
-        self.pulse_frame = 0.;
-        self.pulse_level = if self.reduced_motion {
-            INDICATOR_STEPS / 2
-        } else {
-            0
-        };
-        true
+    fn refresh_count(&mut self) -> bool {
+        let count = self.history.snapshot().1.len();
+        std::mem::replace(&mut self.count, count) != count
     }
 
-    fn ink(&self) -> [u8; 4] {
-        if !self.has_history {
-            return [255; 4];
+    fn paint_badge(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+        if self.count == 0 || bounds.width < 9. || bounds.height < 10. {
+            return;
         }
-        let weight = f32::from(self.pulse_level) / f32::from(INDICATOR_STEPS);
-        let [red, green, blue] = std::array::from_fn(|index| {
-            let dim = f32::from(INDICATOR_DIM[index]);
-            let bright = f32::from(INDICATOR_BRIGHT[index]);
-            (dim + (bright - dim) * weight).round() as u8
-        });
-        [red, green, blue, 255]
+        let label = self.count.to_string();
+        let font = &theme.fonts.family;
+        let size = (bounds.height * 0.29).clamp(7., 9.);
+        let height = size + 4.;
+        let width = (draw::measure_text_line_bold(&label, font, size).ceil() + 6.)
+            .max(height)
+            .min(bounds.width - 2.);
+        let badge = Rect::new(
+            bounds.x + bounds.width - width - 1.,
+            bounds.y + 1.,
+            width,
+            height,
+        );
+        draw::fill_rounded_rect(canvas, badge, BADGE_BG, 4.);
+        draw::stroke_rounded_rect(canvas, badge, BADGE_INK, 4., 1.);
+        draw::draw_text_centered_bold(canvas, &label, badge, font, size, BADGE_INK);
     }
 }
 
@@ -90,35 +81,16 @@ impl PanelModule for NotificationWidget {
     }
     fn connect_notification_history(&mut self, history: &NotificationHistory) {
         self.history = history.clone();
-        self.reduced_motion = std::env::var_os("HYPRDECK_REDUCED_MOTION").is_some();
-        self.refresh_presence();
+        self.refresh_count();
     }
     fn update(&mut self, _: &UpdateContext<'_>) -> bool {
-        self.refresh_presence()
-    }
-    fn is_animating(&self) -> bool {
-        self.has_history && !self.reduced_motion
-    }
-    fn tick_animation(&mut self, dt: f32) -> bool {
-        if !self.is_animating() || !dt.is_finite() || dt <= 0. {
-            return false;
-        }
-        self.pulse_phase = (self.pulse_phase + dt) % INDICATOR_PULSE_SECONDS;
-        self.pulse_frame += dt;
-        if self.pulse_frame < INDICATOR_FRAME_SECONDS {
-            return false;
-        }
-        self.pulse_frame %= INDICATOR_FRAME_SECONDS;
-        let wave =
-            0.5 - 0.5 * (self.pulse_phase * std::f32::consts::TAU / INDICATOR_PULSE_SECONDS).cos();
-        let level = (wave * f32::from(INDICATOR_STEPS)).round() as u8;
-        std::mem::replace(&mut self.pulse_level, level) != level
+        self.refresh_count()
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let (glyph, stroke) = status_glyph(bounds, theme);
         let gap = (glyph.width * 0.18).round().max(1.);
         let left = (glyph.center().x - (stroke * 2. + gap) / 2.).round();
-        let ink = self.ink();
+        let ink = [255; 4];
         for x in [left, left + stroke + gap] {
             draw::fill_rect(
                 canvas,
@@ -131,6 +103,7 @@ impl PanelModule for NotificationWidget {
                 ink,
             );
         }
+        self.paint_badge(canvas, theme, bounds);
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
         EventResult::Ignored
@@ -633,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn status_glyphs_share_height_and_only_the_pending_exclamation_pulses() {
+    fn status_glyphs_share_height_and_count_badge_never_blinks() {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
 
         let mut widget = NotificationWidget::default();
@@ -715,44 +688,44 @@ mod tests {
         let cube_rows = ink_rows(&cube, 15);
         assert_eq!(mark_rows.first(), cube_rows.first());
         assert_eq!(mark_rows.last(), cube_rows.last());
+        let fixed = widget.desired_size(&theme);
         assert!(!widget.is_animating());
+        assert!(!widget.refresh_count());
+        let baseline = drawer("fixture").history.snapshot().1[0].clone();
+        widget.history = NotificationHistory::restore(
+            (1..=256)
+                .map(|key| HistoryCard {
+                    key,
+                    ..baseline.clone()
+                })
+                .collect(),
+        );
+        assert!(widget.refresh_count());
+        assert_eq!(widget.count, 256);
+        assert_eq!(widget.desired_size(&theme).width, fixed.width);
+        let many = raster(&widget);
         assert!(!widget.tick_animation(1.));
-
-        widget.history = drawer("fixture").history;
-        assert!(widget.refresh_presence());
-        assert!(widget.is_animating());
-        let dim = raster(&widget);
-        assert!(!widget.tick_animation(INDICATOR_FRAME_SECONDS / 2.));
-        assert!(widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
-        let bright = raster(&widget);
-        assert_eq!(color_at(&dim, left, 10), [42, 161, 188, 255]);
-        assert_eq!(color_at(&bright, left, 10), [114, 238, 255, 255]);
-        assert_eq!(color_at(&bright, left, dot_y), [114, 238, 255, 255]);
-        let coverage = |p: &Pixmap| {
-            p.data()
+        assert_eq!(many.data(), raster(&widget).data());
+        assert!(
+            many.pixels()
                 .iter()
-                .skip(3)
-                .step_by(4)
-                .copied()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(coverage(&dim), coverage(&empty), "no extra halo pixels");
-        assert_eq!(coverage(&bright), coverage(&empty), "no extra halo pixels");
+                .any(|px| px.blue() > px.red() && px.green() > 100)
+        );
+        for x in [left, right] {
+            assert_eq!(
+                color_at(&many, x, dot_y),
+                [255; 4],
+                "badge leaves both dots intact"
+            );
+        }
 
-        widget.history.dismiss(1);
-        assert!(widget.refresh_presence());
-        assert!(!widget.is_animating());
+        assert_eq!(widget.history.dismiss_many(2..=256), 255);
+        assert!(widget.refresh_count());
+        assert_eq!(widget.count, 1);
+        assert_ne!(many.data(), raster(&widget).data());
+        assert!(widget.history.dismiss(1));
+        assert!(widget.refresh_count());
         assert_eq!(empty.data(), raster(&widget).data());
-
-        widget.reduced_motion = true;
-        widget.history = drawer("fixture").history;
-        assert!(widget.refresh_presence());
-        assert!(!widget.is_animating());
-        let steady = raster(&widget);
-        assert_eq!(color_at(&steady, left, 10), [78, 200, 222, 255]);
-        assert_eq!(coverage(&steady), coverage(&empty));
-        assert!(!widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
-        assert_eq!(steady.data(), raster(&widget).data());
     }
 
     #[test]

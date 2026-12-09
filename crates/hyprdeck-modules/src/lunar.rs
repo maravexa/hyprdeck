@@ -406,6 +406,20 @@ pub fn moon_phase_symbol(fraction: f64) -> &'static str {
     }
 }
 
+// Give the first widget in the center cluster some leading room without
+// shrinking or re-centering the phase glyph inside its icon slot.
+const BAR_LEADING_PAD: f32 = 5.;
+
+impl LunarModule {
+    fn bar_leading_pad(&self) -> f32 {
+        if self.body == Body::Luna {
+            BAR_LEADING_PAD
+        } else {
+            0.
+        }
+    }
+}
+
 impl PanelModule for LunarModule {
     fn id(&self) -> &str {
         "lunar"
@@ -413,7 +427,7 @@ impl PanelModule for LunarModule {
 
     fn desired_size(&self, theme: &ThemeContext) -> Size {
         let slot = theme.icon_slot_size;
-        match self.config.display {
+        let mut size = match self.config.display {
             DisplayMode::Verbose => Size::new(slot * 2.0, slot),
             DisplayMode::Icon => {
                 if self.config.show_label && !self.cached_name.is_empty() {
@@ -424,7 +438,9 @@ impl PanelModule for LunarModule {
                     Size::new(slot, slot)
                 }
             }
-        }
+        };
+        size.width += self.bar_leading_pad();
+        size
     }
 
     fn update(&mut self, ctx: &UpdateContext<'_>) -> bool {
@@ -464,6 +480,7 @@ impl PanelModule for LunarModule {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+        let bounds = bounds.inset(0., 0., 0., self.bar_leading_pad());
         match self.config.display {
             DisplayMode::Icon => {
                 let icon_slot = if self.config.show_label && !self.cached_name.is_empty() {
@@ -967,6 +984,41 @@ pub(crate) mod tests {
             icon_padding: 2.0,
             verbose_text_padding: 4.0,
             module_styles: ResolvedModuleStyles::default(),
+        }
+    }
+
+    #[test]
+    fn luna_reserves_a_leading_gutter_without_shrinking_the_phase() {
+        let theme = test_theme();
+        let mut lunar = LunarModule::new(LunarConfig::default());
+        lunar.cached_phase = 0.5;
+        for scale in [1, 2] {
+            let desired = lunar.desired_size(&theme);
+            assert_eq!(desired.width, theme.icon_slot_size + BAR_LEADING_PAD);
+            assert_eq!(desired.height, theme.icon_slot_size);
+            let mut actual = Pixmap::new(
+                (desired.width as u32) * scale,
+                (desired.height as u32) * scale,
+            )
+            .unwrap();
+            let mut expected = Pixmap::new(actual.width(), actual.height()).unwrap();
+            let bounds = Rect::new(0., 0., desired.width, desired.height);
+            let original_icon_bounds = render_utils::icon_content_rect(
+                Rect::new(0., 0., theme.icon_slot_size, desired.height),
+                theme.icon_padding,
+            );
+            let shifted = Rect::new(
+                original_icon_bounds.x + BAR_LEADING_PAD,
+                original_icon_bounds.y,
+                original_icon_bounds.width,
+                original_icon_bounds.height,
+            );
+            hyprdeck_core::popup::with_scale(scale as f32, || {
+                lunar.render(&mut actual, &theme, bounds);
+                lunar.draw_phase_icon(&mut expected, &theme, shifted);
+            });
+            assert!(actual.pixels().iter().any(|px| px.alpha() > 0));
+            assert_eq!(actual.data(), expected.data());
         }
     }
 

@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyprdeck_core::{
-    EventResult, InputEvent, ModuleConfigSchema, MouseButton, PanelModule, Pixmap, Point,
-    PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
+    Action, ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, MouseButton,
+    PanelModule, Pixmap, Point, PopupContent, PopupEventResult, Rect, Size, ThemeContext,
+    UpdateContext,
 };
 use serde::Deserialize;
 
@@ -26,6 +27,9 @@ const HEADER: f32 = 54.;
 const ROW: f32 = 50.;
 const GAP: f32 = 8.;
 const MARGIN: f32 = 12.;
+const HEADER_BUTTON: f32 = 44.;
+const HEADER_BUTTON_GAP: f32 = 8.;
+const HEADER_ICON: f32 = 32.;
 
 /// Match the optical footprint of the top-left HyprCube grid.
 pub(crate) fn status_glyph(bounds: Rect, theme: &ThemeContext) -> (Rect, f32) {
@@ -71,6 +75,7 @@ pub struct QuickControlsConfig {
     sound: crate::sound::SoundConfig,
     network: crate::network::NetworkConfig,
     power: crate::power::PowerConfig,
+    hyprcube_command: String,
 }
 
 impl Default for QuickControlsConfig {
@@ -86,6 +91,7 @@ impl Default for QuickControlsConfig {
                 ..Default::default()
             },
             power: Default::default(),
+            hyprcube_command: crate::hyprcube::HyprcubeConfig::default().command,
         }
     }
 }
@@ -147,6 +153,7 @@ pub struct QuickControls {
     network: NetworkModule,
     power: PowerModule,
     live_network: LiveNetwork,
+    hyprcube_command: String,
 }
 
 impl QuickControls {
@@ -156,6 +163,7 @@ impl QuickControls {
             network: NetworkModule::new(config.network),
             power: PowerModule::new(config.power),
             live_network: Arc::default(),
+            hyprcube_command: config.hyprcube_command,
         }
     }
 }
@@ -204,7 +212,14 @@ impl PanelModule for QuickControls {
     fn config_schema(&self) -> ModuleConfigSchema {
         ModuleConfigSchema {
             module_id: ID.into(),
-            fields: vec![],
+            fields: vec![ConfigField {
+                key: "hyprcube_command".into(),
+                label: "HyprCube executable".into(),
+                description: "Program opened by the Settings gear.".into(),
+                field_type: ConfigFieldType::Text {
+                    default: crate::hyprcube::HyprcubeConfig::default().command,
+                },
+            }],
         }
     }
 
@@ -213,18 +228,21 @@ impl PanelModule for QuickControls {
     }
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
-        Some(Box::new(ControlsDrawer::new(
-            [
-                self.sound.popup_content()?,
-                self.network.popup_content()?,
-                self.power.popup_content()?,
-            ],
-            Arc::clone(&self.live_network),
-            self.sound.popup(),
-            self.network.compact_snapshot(),
-            self.power.popup(),
-            state_file(),
-        )))
+        Some(Box::new(
+            ControlsDrawer::new(
+                [
+                    self.sound.popup_content()?,
+                    self.network.popup_content()?,
+                    self.power.popup_content()?,
+                ],
+                Arc::clone(&self.live_network),
+                self.sound.popup(),
+                self.network.compact_snapshot(),
+                self.power.popup(),
+                state_file(),
+            )
+            .with_hyprcube(self.hyprcube_command.clone()),
+        ))
     }
 }
 
@@ -239,6 +257,11 @@ struct CardLayout {
 struct Drag {
     section: Section,
     over: Section,
+}
+
+enum HeaderIcon {
+    Settings,
+    Padlock { open: bool },
 }
 
 struct ControlsDrawer {
@@ -257,6 +280,7 @@ struct ControlsDrawer {
     limit: RefCell<f32>,
     alert: bool,
     path: Option<PathBuf>,
+    hyprcube_command: String,
 }
 
 impl ControlsDrawer {
@@ -284,11 +308,115 @@ impl ControlsDrawer {
             limit: RefCell::default(),
             alert: false,
             path,
+            hyprcube_command: crate::hyprcube::HyprcubeConfig::default().command,
         }
     }
 
-    fn edit_rect(bounds: Rect) -> Rect {
-        Rect::new((bounds.width - 106.).max(0.), 9., 92., 34.)
+    fn with_hyprcube(mut self, command: String) -> Self {
+        self.hyprcube_command = command;
+        self
+    }
+
+    fn header_buttons(bounds: Rect) -> (Rect, Rect) {
+        let edge = bounds.x + bounds.width - MARGIN;
+        let y = bounds.y + (HEADER - HEADER_BUTTON) / 2.;
+        let gear = Rect::new(edge - HEADER_BUTTON, y, HEADER_BUTTON, HEADER_BUTTON);
+        let edit = Rect::new(
+            gear.x - HEADER_BUTTON_GAP - HEADER_BUTTON,
+            y,
+            HEADER_BUTTON,
+            HEADER_BUTTON,
+        );
+        (edit, gear)
+    }
+
+    fn paint_header_icon(canvas: &mut Pixmap, button: Rect, icon: HeaderIcon, selected: bool) {
+        draw::fill_rounded_rect(
+            canvas,
+            button,
+            if selected { [29, 82, 109, 255] } else { CARD },
+            6.,
+        );
+        let padding = (HEADER_BUTTON - HEADER_ICON) / 2.;
+        let bounds = button.inset(padding, padding, padding, padding);
+        let center = bounds.center();
+        match icon {
+            HeaderIcon::Settings => {
+                let mut shape = tiny_skia::PathBuilder::new();
+                // Eight angular teeth, an even/odd center hole, and real
+                // vector edges at native buffer scale.
+                for point in 0..32 {
+                    let angle = (point as f32 - 0.5) * std::f32::consts::TAU / 32.;
+                    let radius = if matches!(point % 4, 1 | 2) {
+                        15.
+                    } else {
+                        11.8
+                    };
+                    let (dy, dx) = angle.sin_cos();
+                    let (x, y) = (center.x + dx * radius, center.y + dy * radius);
+                    if point == 0 {
+                        shape.move_to(x, y);
+                    } else {
+                        shape.line_to(x, y);
+                    }
+                }
+                shape.close();
+                shape.push_circle(center.x, center.y, 5.4);
+                if let Some(path) = shape.finish() {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.set_color_rgba8(CYAN[0], CYAN[1], CYAN[2], CYAN[3]);
+                    paint.anti_alias = true;
+                    canvas.fill_path(
+                        &path,
+                        &paint,
+                        tiny_skia::FillRule::EvenOdd,
+                        hyprdeck_core::popup::raster_transform(),
+                        None,
+                    );
+                }
+            }
+            HeaderIcon::Padlock { open } => {
+                let body = Rect::new(center.x - 11., center.y - 1., 22., 16.);
+                let y = center.y - 8.;
+                let stem = if open { -5. } else { -1. };
+                let offset = if open { -3. } else { 0. };
+                let mut shape = tiny_skia::PathBuilder::new();
+                shape.move_to(center.x - 7. + offset, center.y + stem);
+                shape.line_to(center.x - 7. + offset, y);
+                shape.cubic_to(
+                    center.x - 7. + offset,
+                    y - 9.,
+                    center.x + 7. + offset,
+                    y - 9.,
+                    center.x + 7. + offset,
+                    y,
+                );
+                shape.line_to(center.x + 7. + offset, center.y - 1.);
+                if let Some(path) = shape.finish() {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.set_color_rgba8(CYAN[0], CYAN[1], CYAN[2], CYAN[3]);
+                    paint.anti_alias = true;
+                    canvas.stroke_path(
+                        &path,
+                        &paint,
+                        &tiny_skia::Stroke {
+                            width: 2.3,
+                            ..Default::default()
+                        },
+                        hyprdeck_core::popup::raster_transform(),
+                        None,
+                    );
+                }
+                draw::fill_rounded_rect(
+                    canvas,
+                    body,
+                    if selected { [29, 82, 109, 255] } else { CARD },
+                    3.,
+                );
+                draw::stroke_rounded_rect(canvas, body, CYAN, 3., 2.2);
+                draw::fill_circle(canvas, Point::new(center.x, center.y + 6.5), 2., CYAN);
+            }
+        }
     }
 
     fn layout(&self, theme: &ThemeContext, bounds: Rect) -> Vec<CardLayout> {
@@ -523,25 +651,14 @@ impl PopupContent for ControlsDrawer {
             22.,
             TEXT,
         );
-        let edit = Self::edit_rect(bounds);
-        draw::fill_rounded_rect(
+        let (edit, gear) = Self::header_buttons(bounds);
+        Self::paint_header_icon(
             canvas,
             edit,
-            if self.editing {
-                [29, 82, 109, 255]
-            } else {
-                CARD
-            },
-            7.,
+            HeaderIcon::Padlock { open: self.editing },
+            self.editing,
         );
-        draw::draw_text_centered(
-            canvas,
-            if self.editing { "Lock" } else { "Unlock" },
-            edit,
-            font,
-            14.,
-            CYAN,
-        );
+        Self::paint_header_icon(canvas, gear, HeaderIcon::Settings, false);
         let scale = hyprdeck_core::popup::raster_scale();
         let start = (HEADER * scale).round() as u32;
         let Some(mut list) = Pixmap::new(canvas.width(), canvas.height().saturating_sub(start))
@@ -644,7 +761,15 @@ impl PopupContent for ControlsDrawer {
                 y,
                 button: MouseButton::Left,
             } => {
-                if Self::edit_rect(bounds).contains(Point::new(x, y)) {
+                let (edit, gear) = Self::header_buttons(bounds);
+                let point = Point::new(x, y);
+                if gear.contains(point) {
+                    return PopupEventResult::Action(Action::Exec {
+                        command: self.hyprcube_command.clone(),
+                        args: Vec::new(),
+                    });
+                }
+                if edit.contains(point) {
                     self.editing = !self.editing;
                     self.drag = None;
                     self.scroll = 0.;
@@ -805,7 +930,10 @@ mod tests {
         assert_eq!(drawer.layout.borrow().len(), 3);
         assert!(!drawer.editing && drawer.drag.is_none());
         assert!(matches!(
-            drawer.handle_event(&press(350., 26.), bounds),
+            drawer.handle_event(
+                &press(ControlsDrawer::header_buttons(bounds).0.center().x, 26.),
+                bounds,
+            ),
             PopupEventResult::Handled
         ));
         drawer.render(&mut pixmap, &theme, bounds);
@@ -831,6 +959,45 @@ mod tests {
         assert_eq!(open().order, drawer.order);
         assert!(!open().editing);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fixed_square_header_controls_toggle_edit_and_launch_settings_separately() {
+        let module =
+            QuickControls::new(toml::from_str("hyprcube_command = '/fixture/hyprcube'").unwrap());
+        let mut drawer = module.popup_content().unwrap();
+        let bounds = Rect::new(0., 0., 412., 600.);
+        let (edit, gear) = ControlsDrawer::header_buttons(bounds);
+        assert_eq!(edit.width, edit.height);
+        assert_eq!(gear.width, gear.height);
+        assert_eq!(edit.width, gear.width);
+        assert!(edit.x + edit.width < gear.x);
+        let mut locked = Pixmap::new(412, 600).unwrap();
+        let mut unlocked = Pixmap::new(412, 600).unwrap();
+        let theme = theme();
+        drawer.render(&mut locked, &theme, bounds);
+        assert!(matches!(
+            drawer.handle_event(&press(edit.center().x, edit.center().y), bounds),
+            PopupEventResult::Handled
+        ));
+        drawer.render(&mut unlocked, &theme, bounds);
+        assert_ne!(
+            locked.pixel(edit.x as u32 + 8, edit.y as u32 + 8),
+            unlocked.pixel(edit.x as u32 + 8, edit.y as u32 + 8)
+        );
+        for y in gear.y as u32..(gear.y + gear.height) as u32 {
+            for x in gear.x as u32..(gear.x + gear.width) as u32 {
+                assert_eq!(
+                    locked.pixel(x, y),
+                    unlocked.pixel(x, y),
+                    "gear remains fixed in edit mode"
+                );
+            }
+        }
+        assert!(matches!(
+            drawer.handle_event(&press(gear.center().x, gear.center().y), bounds),
+            PopupEventResult::Action(Action::Exec { command, args }) if command == "/fixture/hyprcube" && args.is_empty()
+        ));
     }
 
     #[test]

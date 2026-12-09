@@ -107,14 +107,18 @@ impl CalendarModule {
         module
     }
 
-    fn panel_font(theme: &ThemeContext) -> (&str, f32) {
+    fn panel_font<'a>(&self, theme: &'a ThemeContext) -> (&'a str, f32) {
         (
             theme
                 .fonts
                 .bold_family
                 .as_deref()
                 .unwrap_or(&theme.fonts.family),
-            render_utils::effective_font_size(theme.icon_slot_size, theme.fonts.size),
+            if self.fill_popup_width {
+                render_utils::top_bar_readout_size(theme)
+            } else {
+                render_utils::effective_font_size(theme.icon_slot_size, theme.fonts.size)
+            },
         )
     }
 
@@ -153,7 +157,7 @@ impl PanelModule for CalendarModule {
         } else {
             self.display_text.as_str()
         };
-        let (font, font_size) = Self::panel_font(theme);
+        let (font, font_size) = self.panel_font(theme);
         let h = (font_size * 1.2).ceil() + theme.padding.top + theme.padding.bottom;
         let w = render_utils::measure_text_line(sample, font, font_size).ceil()
             + theme.padding.left
@@ -180,7 +184,7 @@ impl PanelModule for CalendarModule {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let (font, font_size) = Self::panel_font(theme);
+        let (font, font_size) = self.panel_font(theme);
         render_utils::draw_text_centered(
             canvas,
             &self.display_text,

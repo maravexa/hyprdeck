@@ -846,17 +846,20 @@ pub fn render_panel(
 
     // Draw a single background per hovered target, before any module content.
     if let Some(r) = hover {
-        canvas.fill_rect(r, [0, 0, 0, 65]);
-        let [red, green, blue, alpha] = style.colors.accent;
-        let edge = [red, green, blue, alpha];
-        let t = 1.0_f32.min(r.height / 2.).min(r.width / 2.);
-        for stroke in [
-            Rect::new(r.x, r.y, r.width, t),
-            Rect::new(r.x, r.y + r.height - t, r.width, t),
-            Rect::new(r.x, r.y + t, t, r.height - 2. * t),
-            Rect::new(r.x + r.width - t, r.y + t, t, r.height - 2. * t),
-        ] {
-            canvas.fill_rect(stroke, edge);
+        let radius = 5.;
+        canvas.fill_rounded_rect(r, [0, 0, 0, 65], radius);
+        if let Some(path) = rounded_rect_path(&r.inset(0.5, 0.5, 0.5, 0.5), radius - 0.5) {
+            let [red, green, blue, alpha] = style.colors.accent;
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(red, green, blue, alpha);
+            paint.anti_alias = true;
+            canvas.pixmap.stroke_path(
+                &path,
+                &paint,
+                &Stroke::default(),
+                crate::popup::raster_transform(),
+                None,
+            );
         }
     }
 

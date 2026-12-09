@@ -88,8 +88,17 @@ impl PanelModule for ClockModule {
             &self.width_sample
         };
         let h = theme.fonts.size + theme.padding.top + theme.padding.bottom;
-        let font_size = render_utils::effective_font_size(h, theme.fonts.size);
-        let w = render_utils::estimate_text_width(sample, font_size)
+        let font_size = if self.foreground_override.is_some() {
+            render_utils::top_bar_readout_size(theme)
+        } else {
+            render_utils::effective_font_size(h, theme.fonts.size)
+        };
+        let font = theme
+            .fonts
+            .bold_family
+            .as_deref()
+            .unwrap_or(&theme.fonts.family);
+        let w = render_utils::measure_text_line(sample, font, font_size).ceil()
             + theme.padding.left
             + theme.padding.right;
         Size::new(w, h)
@@ -106,7 +115,11 @@ impl PanelModule for ClockModule {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let font_size = render_utils::effective_font_size(bounds.height, theme.fonts.size);
+        let font_size = if self.foreground_override.is_some() {
+            render_utils::top_bar_readout_size(theme)
+        } else {
+            render_utils::effective_font_size(bounds.height, theme.fonts.size)
+        };
         let font = theme
             .fonts
             .bold_family

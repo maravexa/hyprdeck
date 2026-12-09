@@ -402,6 +402,13 @@ pub(crate) fn top_bar_glyph(slot: Rect, theme: &ThemeContext) -> Rect {
     )
 }
 
+/// Match the optical height of the adjacent pictograms with the cap/digit
+/// height of the bar font. The configured face still controls the letterforms.
+pub(crate) fn top_bar_readout_size(theme: &ThemeContext) -> f32 {
+    let slot = Rect::new(0., 0., theme.icon_slot_size, theme.icon_slot_size);
+    (top_bar_glyph(slot, theme).height * 1.40).min(theme.icon_slot_size * 0.86)
+}
+
 pub(crate) fn draw_launcher_chevrons(canvas: &mut Pixmap, glyph: Rect, color: Color) {
     let mut path = PathBuilder::new();
     for offset in [0., 0.53] {

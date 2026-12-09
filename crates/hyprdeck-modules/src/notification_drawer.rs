@@ -116,18 +116,21 @@ impl PanelModule for NotificationWidget {
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let (glyph, stroke) = status_glyph(bounds, theme);
-        let x = (glyph.center().x - stroke / 2.).round();
+        let gap = (glyph.width * 0.18).round().max(1.);
+        let left = (glyph.center().x - (stroke * 2. + gap) / 2.).round();
         let ink = self.ink();
-        draw::fill_rect(
-            canvas,
-            Rect::new(x, glyph.y, stroke, (glyph.height * 0.66).floor().max(1.)),
-            ink,
-        );
-        draw::fill_rect(
-            canvas,
-            Rect::new(x, glyph.y + glyph.height - stroke, stroke, stroke),
-            ink,
-        );
+        for x in [left, left + stroke + gap] {
+            draw::fill_rect(
+                canvas,
+                Rect::new(x, glyph.y, stroke, (glyph.height * 0.66).floor().max(1.)),
+                ink,
+            );
+            draw::fill_rect(
+                canvas,
+                Rect::new(x, glyph.y + glyph.height - stroke, stroke, stroke),
+                ink,
+            );
+        }
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
         EventResult::Ignored
@@ -672,47 +675,46 @@ mod tests {
             &theme,
             Rect::new(0., 0., 30., 30.),
         );
-        let ink_rows = |canvas: &Pixmap| {
+        let ink_rows = |canvas: &Pixmap, x| {
             (0..canvas.height())
-                .filter(|&y| color_at(canvas, 15, y)[3] >= 128)
+                .filter(|&y| color_at(canvas, x, y)[3] >= 128)
                 .collect::<Vec<_>>()
         };
-        let mark_rows = ink_rows(&empty);
-        let menu_rows = ink_rows(&hamburger);
-        assert_eq!(mark_rows.first(), menu_rows.first());
-        assert_eq!(mark_rows.last(), menu_rows.last());
         let (glyph, stroke) =
             crate::quick_controls::status_glyph(Rect::new(0., 0., 30., 30.), &theme);
-        assert_eq!(
-            menu_rows.len(),
-            3 * stroke as usize,
-            "three equal, optically aligned strokes"
+        let gap = (glyph.width * 0.18).round().max(1.);
+        let left = (glyph.center().x - (stroke * 2. + gap) / 2.).round() as u32;
+        let right = left + (stroke + gap) as u32;
+        let mark_rows = ink_rows(&empty, left);
+        let menu_rows = ink_rows(&hamburger, 15);
+        assert_eq!(mark_rows, ink_rows(&empty, right));
+        assert!(
+            ink_rows(&empty, left + stroke as u32).is_empty(),
+            "gap must stay dark"
         );
+        assert_eq!(mark_rows.first(), menu_rows.first());
+        assert_eq!(mark_rows.last(), menu_rows.last());
+        assert_eq!(menu_rows.len(), 3 * stroke as usize);
         assert_eq!(menu_rows.windows(2).filter(|p| p[1] > p[0] + 1).count(), 2);
         let dot_y = (glyph.y + glyph.height - stroke / 2.).floor() as u32;
         let outer = glyph.y as u32;
-        let mark_left = (glyph.center().x - stroke / 2.).round() as u32;
         assert_eq!(
             color_at(&hamburger, glyph.x as u32, outer),
             theme.colors.foreground
         );
-        assert_eq!(color_at(&empty, mark_left, outer), [255; 4]);
-        assert_eq!(
-            color_at(&empty, mark_left, (glyph.y + glyph.height - 1.) as u32),
-            [255; 4]
-        );
+        for x in [left, right] {
+            assert_eq!(color_at(&empty, x, outer), [255; 4]);
+            assert_eq!(color_at(&empty, x, dot_y), [255; 4]);
+        }
         let mut cube = Pixmap::new(30, 30).unwrap();
         draw::draw_menu_icon(
             &mut cube,
             draw::icon_content_rect(Rect::new(0., 0., 30., 30.), theme.icon_padding),
             [255; 4],
         );
-        let cube_rows = ink_rows(&cube);
+        let cube_rows = ink_rows(&cube, 15);
         assert_eq!(mark_rows.first(), cube_rows.first());
         assert_eq!(mark_rows.last(), cube_rows.last());
-        assert_eq!(color_at(&empty, 15, 10), [255; 4]);
-        assert_eq!(color_at(&empty, 15, dot_y), [255; 4]);
-        assert_eq!(color_at(&empty, 20, 15), [0; 4]);
         assert!(!widget.is_animating());
         assert!(!widget.tick_animation(1.));
 
@@ -723,9 +725,9 @@ mod tests {
         assert!(!widget.tick_animation(INDICATOR_FRAME_SECONDS / 2.));
         assert!(widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
         let bright = raster(&widget);
-        assert_eq!(color_at(&dim, 15, 10), [42, 161, 188, 255]);
-        assert_eq!(color_at(&bright, 15, 10), [114, 238, 255, 255]);
-        assert_eq!(color_at(&bright, 15, dot_y), [114, 238, 255, 255]);
+        assert_eq!(color_at(&dim, left, 10), [42, 161, 188, 255]);
+        assert_eq!(color_at(&bright, left, 10), [114, 238, 255, 255]);
+        assert_eq!(color_at(&bright, left, dot_y), [114, 238, 255, 255]);
         let coverage = |p: &Pixmap| {
             p.data()
                 .iter()
@@ -747,7 +749,7 @@ mod tests {
         assert!(widget.refresh_presence());
         assert!(!widget.is_animating());
         let steady = raster(&widget);
-        assert_eq!(color_at(&steady, 15, 10), [78, 200, 222, 255]);
+        assert_eq!(color_at(&steady, left, 10), [78, 200, 222, 255]);
         assert_eq!(coverage(&steady), coverage(&empty));
         assert!(!widget.tick_animation(INDICATOR_PULSE_SECONDS / 2.));
         assert_eq!(steady.data(), raster(&widget).data());

@@ -83,7 +83,7 @@ struct WindowButton {
     icon: Option<image::RgbaImage>,
 }
 
-fn application_label(class: &str) -> String {
+pub(crate) fn application_label(class: &str) -> String {
     if let Some(label) = icon_utils::window_app_name(class) {
         return label.to_owned();
     }

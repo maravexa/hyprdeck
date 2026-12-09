@@ -62,7 +62,7 @@ receipts remain click-through.
 | `clock` | `format = "%H:%M"`; optional `secondary_timezone` |
 | `favorites` | `entries = []`; optional `icon_size`; `show_running_indicator = true` |
 | `hyprcube` | `command = "hyprcube"`; `icon = "start-here"`; launches HyprCube directly without a popup |
-| `lunar` | `show_label = false`; `body = "luna"`; `locale = "en"`; `render_mode = "canvas"` (`canvas`, `icons`, `emoji`, `ascii`); `display = "icon"` (`icon`, `verbose`); optional `latitude`, `longitude`, `observer_name` for the [local sky chart](modules.md#lunar-sky-chart) |
+| `lunar` | `show_label = false`; `body = "luna"`; `locale = "en"`; `render_mode = "canvas"` (`canvas`, `icons`, `emoji`, `ascii`); `display = "icon"` (`icon`, `verbose`); optional `latitude`, `longitude`, `observer_name` for the [local sky chart](modules.md#luna-and-sol-sky-charts) |
 | `menu_button` | `label = ">>"`; `icon = ""`; `action` defaults to the command in Hyprland's `$menu` variable, with `wofi --show drun` as a fallback |
 | `network` | `display = "icon"`; optional `interface`; `poll_secs = 5` |
 | `power` | `[modules.power.commands]` with `shutdown`, `reboot`, `logout`, `lock`, `suspend` command strings |

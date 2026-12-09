@@ -920,11 +920,7 @@ pub(crate) mod tests {
                     let mut pm = Pixmap::new(24 * scale as u32, 24 * scale as u32).unwrap();
                     preview.render(&mut pm, &theme, Rect::new(0., 0., 24., 24.));
                     assert!(
-                        pm.data()
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .any(|rgba| *rgba == tint),
+                        pm.data().as_chunks::<4>().0.contains(&tint),
                         "{mode} did not paint {tint:?} at {scale}x"
                     );
                 }

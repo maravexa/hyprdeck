@@ -41,6 +41,11 @@ pub fn create_module(
     id: &str,
     mut config: toml::Value,
 ) -> Option<Box<dyn hyprdeck_core::PanelModule>> {
+    let native_run = config
+        .as_table_mut()
+        .and_then(|table| table.remove("_native_run_drawer"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
     let grouped = time_details::is_trigger(id)
         && config
             .as_table_mut()
@@ -89,7 +94,11 @@ pub fn create_module(
         }
         "menu_button" => {
             let cfg = parse_module_config::<menu::MenuConfig>(id, config);
-            Some(Box::new(MenuModule::new(cfg)))
+            Some(Box::new(if native_run {
+                MenuModule::new_run(cfg)
+            } else {
+                MenuModule::new(cfg)
+            }))
         }
         "favorites" => {
             let cfg = parse_module_config::<favorites::FavoritesConfig>(id, config);

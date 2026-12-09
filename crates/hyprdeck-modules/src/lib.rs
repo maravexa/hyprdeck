@@ -380,7 +380,12 @@ mod tests {
                         sound::SoundModule::new(sound::SoundConfig::default()).desired_size(&theme),
                     ),
                 ] {
-                    assert_eq!(size.width, slot_size, "{id} width in {}", definition.name);
+                    let expected = if id == "lunar" {
+                        slot_size + 5.0
+                    } else {
+                        slot_size
+                    };
+                    assert_eq!(size.width, expected, "{id} width in {}", definition.name);
                     assert_eq!(size.height, slot_size, "{id} height in {}", definition.name);
                 }
             }

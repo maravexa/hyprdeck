@@ -120,3 +120,5 @@ database right 2022. The generated index is modified from these sources and
 is not committed to this repository.
 
 On a horizontal top bar, the center cluster shares one hover outline. Start and end widgets each get their own outline, with a darker fill behind the hovered cell or cluster.
+
+On the Classic top bar the left and right cells are fixed squares; their hover outlines extend slightly past the cells. Run and Workspaces open on the left, between the panel bars. They share the existing one-drawer-at-a-time behavior with the right side. Run opens installed desktop apps, not arbitrary shell input.

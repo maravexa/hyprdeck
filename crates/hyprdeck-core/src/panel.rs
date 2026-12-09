@@ -47,6 +47,7 @@ pub struct Panel {
     /// Keyboard events are routed here when no popup is open.
     pub hovered_module: Option<String>,
     cursor_position: Option<Point>,
+    pub(crate) square_side_cells: bool,
     /// Whether this panel needs to be redrawn.
     pub dirty: bool,
     /// Whether the panel surface needs to be resized.
@@ -162,6 +163,7 @@ impl Panel {
             popup: PopupState::new(),
             hovered_module: None,
             cursor_position: None,
+            square_side_cells: false,
             dirty: true,
             needs_resize: false,
             surface_width,
@@ -560,6 +562,14 @@ impl Panel {
                     }
                 });
             } else if r.contains(cursor) {
+                if self.square_side_cells {
+                    let spread = 2.0_f32.min(self.style.module_gap / 2.).max(0.);
+                    let x = (r.x - spread).max(0.);
+                    let y = (r.y - spread).max(0.);
+                    let right = (r.x + r.width + spread).min(layout.background_bounds.width);
+                    let bottom = (r.y + r.height + spread).min(layout.background_bounds.height);
+                    return Some(Rect::new(x, y, right - x, bottom - y));
+                }
                 return Some(*r);
             }
         }
@@ -585,7 +595,11 @@ impl Panel {
         self.dirty = false;
 
         // Run layout
-        let sizes = ModuleSizeAdapter(&self.modules, &self.theme_ctx);
+        let sizes = ModuleSizeAdapter(
+            &self.modules,
+            &self.theme_ctx,
+            self.square_side_cells.then_some(&self.groups),
+        );
         let layout = self
             .layout
             .layout(&self.groups, &sizes, &self.style, display);
@@ -747,14 +761,30 @@ impl Panel {
 }
 
 /// Adapter to satisfy [`ModuleSizeProvider`] from a slice of modules.
-struct ModuleSizeAdapter<'a>(&'a [Box<dyn PanelModule>], &'a ThemeContext);
+struct ModuleSizeAdapter<'a>(
+    &'a [Box<dyn PanelModule>],
+    &'a ThemeContext,
+    Option<&'a ModuleGroups>,
+);
 
 impl ModuleSizeProvider for ModuleSizeAdapter<'_> {
     fn desired_size(&self, module_id: &str) -> Size {
         self.0
             .iter()
             .find(|m| m.id() == module_id)
-            .map(|m| m.desired_size(self.1))
+            .map(|m| {
+                if self.2.is_some_and(|groups| {
+                    groups
+                        .start
+                        .iter()
+                        .chain(&groups.end)
+                        .any(|id| id == module_id)
+                }) {
+                    Size::new(self.1.icon_slot_size, self.1.icon_slot_size)
+                } else {
+                    m.desired_size(self.1)
+                }
+            })
             .unwrap_or(Size::new(0.0, 0.0))
     }
 
@@ -1424,7 +1454,7 @@ mod tests {
     #[test]
     fn module_size_adapter_returns_correct_sizes() {
         let panel = test_panel();
-        let adapter = ModuleSizeAdapter(&panel.modules, &panel.theme_ctx);
+        let adapter = ModuleSizeAdapter(&panel.modules, &panel.theme_ctx, None);
         let size_a = adapter.desired_size("a");
         assert_eq!(size_a.width, 100.0);
         assert_eq!(size_a.height, 32.0);
@@ -1433,7 +1463,7 @@ mod tests {
     #[test]
     fn module_size_adapter_returns_zero_for_unknown() {
         let panel = test_panel();
-        let adapter = ModuleSizeAdapter(&panel.modules, &panel.theme_ctx);
+        let adapter = ModuleSizeAdapter(&panel.modules, &panel.theme_ctx, None);
         let size = adapter.desired_size("nonexistent");
         assert_eq!(size.width, 0.0);
         assert_eq!(size.height, 0.0);

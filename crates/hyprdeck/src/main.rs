@@ -53,8 +53,8 @@ use crate::borrowed_fd::BorrowedAsyncFd;
 use crate::drawer_dismissal::{BarStrips, DismissalSurface};
 use crate::handoff_session::Purpose;
 use crate::instance::{
-    AGENT_RELOAD_TIMEOUT, AgentReload, InstanceClaim, InstanceControl, InstanceRequest,
-    acknowledge_agent_reload,
+    AGENT_RELOAD_TIMEOUT, AgentReload, DrawerCommand, InstanceClaim, InstanceControl,
+    InstanceRequest, acknowledge_agent_reload,
 };
 use crate::notifications::NotificationCommand;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -126,6 +126,8 @@ struct AppState {
     /// Current modifier state as [`keymod`] bitflags, updated from
     /// `update_modifiers` and attached to every dispatched key press.
     modifiers: u32,
+    workspace_gesture: Option<(String, usize)>,
+    switch_finished: Option<Instant>,
     /// Path to the Hyprland command socket, used when dispatching actions from popup events.
     hypr_socket: std::path::PathBuf,
     /// Notifications received by the D-Bus service. Surfaces are owned here
@@ -240,8 +242,21 @@ fn popup_axis_offset(center: f32, extent: u32, popup_extent: u32) -> f32 {
         .clamp(edge, (extent as f32 - popup_extent as f32 - edge).max(edge))
 }
 
+const RUN_MODULE: &str = "menu_button";
+const WORKSPACE_DRAWER: &str = "workspace_drawer";
+
+fn uses_left_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
+    // Only the Classic top bar's menu button has popup content; the older
+    // layouts keep their configured external launcher action.
+    matches!(
+        popup.active_module.as_deref(),
+        Some(RUN_MODULE | WORKSPACE_DRAWER)
+    )
+}
+
 fn uses_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
-    popup.active_group.as_deref() == Some(hyprdeck_modules::time_details::ID)
+    uses_left_sidebar(popup)
+        || popup.active_group.as_deref() == Some(hyprdeck_modules::time_details::ID)
         || matches!(
             popup.active_module.as_deref(),
             Some(hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID)
@@ -554,7 +569,7 @@ impl AppState {
         qh: &QueueHandle<AppState>,
     ) {
         // ── Read desired size from popup content ──────────────────────────────
-        let (width, height, edge, panel_w, panel_h, output_w, output_h, sidebar) = {
+        let (width, height, edge, panel_w, panel_h, output_w, output_h, sidebar, left) = {
             let Some(output) = self.app.outputs.get(output_name) else {
                 return;
             };
@@ -607,6 +622,7 @@ impl AppState {
                 output.width,
                 output.height,
                 sidebar,
+                sidebar && uses_left_sidebar(&panel.popup),
             )
         };
 
@@ -637,12 +653,21 @@ impl AppState {
         layer.set_exclusive_zone(-1);
 
         // OnDemand keyboard focus so popups can take key input (e.g. Esc to close).
-        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.set_keyboard_interactivity(if left {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::OnDemand
+        });
 
         // Anchor and margin place the popup flush against the panel surface,
         // with the popup's cross-axis centre aligned on the triggering module.
         // Clamp to keep the popup fully on-screen (4px margin from output edge).
         let (popup_x, popup_y) = match edge {
+            Edge::Top if left => {
+                layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+                layer.set_margin(panel_h as i32, 0, 0, 0);
+                (0., panel_h as f32)
+            }
             Edge::Top if sidebar => {
                 layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
                 layer.set_margin(panel_h as i32, 0, 0, 0);
@@ -758,6 +783,7 @@ impl AppState {
                 module_id,
                 module_bounds,
             } => {
+                self.workspace_gesture = None;
                 self.popup_close.clear();
                 for (name, output) in &mut self.app.outputs {
                     for (index, panel) in output.panels.iter_mut().enumerate() {
@@ -882,8 +908,143 @@ impl AppState {
         }
     }
 
+    fn drawer_shortcut(
+        &mut self,
+        command: DrawerCommand,
+        monitor: &str,
+        qh: &QueueHandle<AppState>,
+    ) {
+        if matches!(command, DrawerCommand::CommitWindow) {
+            self.commit_workspace_switch();
+            return;
+        }
+        let is_run = matches!(command, DrawerCommand::ToggleRun);
+        if is_run && self.workspace_gesture.is_some() {
+            self.commit_workspace_switch();
+            return;
+        }
+        // A compositor Super-release shortcut and the exclusive surface can both
+        // observe the same release. Never open Run after committing that chord.
+        if is_run
+            && self
+                .switch_finished
+                .is_some_and(|when| when.elapsed() < Duration::from_millis(180))
+        {
+            return;
+        }
+        let id = if is_run { RUN_MODULE } else { WORKSPACE_DRAWER };
+        let find = |name: &str, output: &hyprdeck_core::OutputState| {
+            output.panels.iter().enumerate().find_map(|(index, panel)| {
+                (panel.edge == Edge::Top
+                    && panel.modules.iter().any(|m| m.id() == id && m.has_popup()))
+                .then(|| (name.to_owned(), index))
+            })
+        };
+        let target = self
+            .workspace_gesture
+            .clone()
+            .filter(|(name, index)| {
+                !is_run
+                    && self.app.outputs.get(name).is_some_and(|out| {
+                        out.panels.get(*index).is_some_and(|p| {
+                            p.popup.active_module.as_deref() == Some(WORKSPACE_DRAWER)
+                        })
+                    })
+            })
+            .or_else(|| {
+                self.app
+                    .outputs
+                    .get(monitor)
+                    .and_then(|output| find(monitor, output))
+            })
+            .or_else(|| {
+                self.app
+                    .outputs
+                    .iter()
+                    .find_map(|(name, out)| find(name, out))
+            });
+        let Some((name, idx)) = target else { return };
+        let panel = &mut self.app.outputs.get_mut(&name).unwrap().panels[idx];
+        let is_open = panel.popup.active_module.as_deref() == Some(id);
+        if is_run && is_open {
+            self.close_all_popups();
+            return;
+        }
+        if !is_open {
+            let Some(bounds) = panel.last_layout.as_ref().and_then(|layout| {
+                layout
+                    .module_bounds
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, bounds)| *bounds)
+            }) else {
+                return;
+            };
+            let Some(content) = panel
+                .modules
+                .iter()
+                .find(|m| m.id() == id)
+                .and_then(|m| m.popup_content())
+            else {
+                return;
+            };
+            panel.popup.close();
+            panel.popup.open(id.to_owned(), content);
+            panel.dirty = true;
+            self.handle_input_result(
+                InputResult::OpenPopup {
+                    module_id: id.to_owned(),
+                    module_bounds: bounds,
+                },
+                &name,
+                idx,
+                qh,
+            );
+        }
+        if !is_run {
+            self.workspace_gesture = Some((name.clone(), idx));
+            self.dispatch_popup_event(
+                &name,
+                idx,
+                InputEvent::KeyPress {
+                    key: 0xff09,
+                    modifiers: keymod::LOGO
+                        | if matches!(command, DrawerCommand::PreviousWindow) {
+                            keymod::SHIFT
+                        } else {
+                            0
+                        },
+                },
+            );
+        }
+    }
+
+    fn commit_workspace_switch(&mut self) {
+        let Some((name, idx)) = self.workspace_gesture.take() else {
+            return;
+        };
+        self.switch_finished = Some(Instant::now());
+        let open = self
+            .app
+            .outputs
+            .get(&name)
+            .and_then(|out| out.panels.get(idx))
+            .is_some_and(|panel| panel.popup.active_module.as_deref() == Some(WORKSPACE_DRAWER));
+        if open {
+            self.dispatch_popup_event(
+                &name,
+                idx,
+                InputEvent::KeyPress {
+                    key: 0xff0d,
+                    modifiers: keymod::LOGO,
+                },
+            );
+        }
+    }
+
     /// Close every open popup across all outputs and panels.
     fn close_all_popups(&mut self) {
+        self.workspace_gesture = None;
         self.drawer_dismissals.clear();
         self.popup_close.clear();
         for output in self.app.outputs.values_mut() {
@@ -1243,9 +1404,11 @@ impl KeyboardHandler for AppState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
-        // Key releases are not delivered to modules (no KeyRelease variant).
+        if matches!(event.keysym, Keysym::Super_L | Keysym::Super_R) {
+            self.commit_workspace_switch();
+        }
     }
 
     fn repeat_key(
@@ -1269,7 +1432,11 @@ impl KeyboardHandler for AppState {
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
+        let had_logo = self.modifiers & keymod::LOGO != 0;
         self.modifiers = pack_modifiers(&modifiers);
+        if had_logo && !modifiers.logo {
+            self.commit_workspace_switch();
+        }
         trace!("KEYBOARD Modifiers {:#06b}", self.modifiers);
     }
 }
@@ -1920,6 +2087,10 @@ delegate_registry!(AppState);
 #[derive(Parser)]
 #[command(name = "hyprdeck", version)]
 struct Cli {
+    /// Invoke a trusted same-user drawer shortcut on the running panel.
+    #[arg(long, value_enum, conflicts_with_all = ["print_config_schema", "validate_config", "window_control", "agent_reload"])]
+    drawer: Option<DrawerCommand>,
+
     /// Print the versioned built-in module configuration schema as JSON and exit.
     #[arg(long)]
     print_config_schema: bool,
@@ -1985,6 +2156,10 @@ fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── 0. Parse CLI (handles --version / -V and exits early) ────────────────
     let cli = Cli::parse();
+    if let Some(command) = cli.drawer {
+        InstanceControl::request_drawer(command).await?;
+        return Ok(());
+    }
     if let Some(scope) = cli.window_control {
         let stream = InstanceControl::request_window_offer(scope).await?;
         handoff_protocol::run_cli(stream).await?;
@@ -2121,6 +2296,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         keyboard: None,
         keyboard_focus_surface: None,
         modifiers: 0,
+        workspace_gesture: None,
+        switch_finished: None,
         hypr_socket,
         notification_center: NotificationCenter::with_history(notification_history.clone()),
         notification_history,
@@ -2242,6 +2419,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 Err(error) => warn!(?error, "could not refresh HyprDeck configuration"),
                             }
                         }
+                    }
+                    Ok(InstanceRequest::Drawer(command)) => {
+                        let monitor = hypr_state.read().await.focused_monitor.clone();
+                        app_state.drawer_shortcut(command, &monitor, &qh);
                     }
                     Ok(InstanceRequest::OfferWindow(conn)) => app_state.request_semantic_window(conn),
                     Ok(InstanceRequest::Unknown) => warn!("ignored unknown HyprDeck control command"),

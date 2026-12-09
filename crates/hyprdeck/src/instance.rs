@@ -70,7 +70,37 @@ pub(crate) async fn acknowledge_agent_reload(mut stream: UnixStream) {
 
 const WINDOW_OFFER: &str = "offer-window ";
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum DrawerCommand {
+    ToggleRun,
+    NextWindow,
+    PreviousWindow,
+    CommitWindow,
+}
+
+impl DrawerCommand {
+    fn token(self) -> &'static str {
+        match self {
+            Self::ToggleRun => "run",
+            Self::NextWindow => "next",
+            Self::PreviousWindow => "previous",
+            Self::CommitWindow => "commit",
+        }
+    }
+
+    fn parse(token: &str) -> Option<Self> {
+        match token {
+            "run" => Some(Self::ToggleRun),
+            "next" => Some(Self::NextWindow),
+            "previous" => Some(Self::PreviousWindow),
+            "commit" => Some(Self::CommitWindow),
+            _ => None,
+        }
+    }
+}
+
 pub enum InstanceRequest {
+    Drawer(DrawerCommand),
     Refresh,
     AgentRefresh(AgentReload, UnixStream),
     OfferWindow(RequestConnection),
@@ -172,6 +202,14 @@ impl InstanceControl {
         Ok(stream)
     }
 
+    pub(crate) async fn request_drawer(command: DrawerCommand) -> io::Result<()> {
+        let (mut stream, signature) = connect_to_panel().await?;
+        stream
+            .write_all(format!("drawer {signature} {}\n", command.token()).as_bytes())
+            .await?;
+        stream.shutdown().await
+    }
+
     pub async fn receive_request(&self) -> io::Result<InstanceRequest> {
         self.receive_in_session(std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref())
             .await
@@ -199,6 +237,14 @@ impl InstanceControl {
         };
         let current =
             |signature: &str| valid_signature(signature) && current_signature == Some(signature);
+        if let Some((signature, token)) = command
+            .strip_prefix("drawer ")
+            .and_then(|tail| tail.split_once(' '))
+            && current(signature)
+            && let Some(command) = DrawerCommand::parse(token)
+        {
+            return Ok(InstanceRequest::Drawer(command));
+        }
         if command.strip_prefix(AGENT_RELOAD).is_some_and(current) {
             let payload = read_bounded_line(&mut stream, MAX_AGENT_METADATA_BYTES).await?;
             if let Ok(metadata) = serde_json::from_slice::<AgentReload>(&payload)

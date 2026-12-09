@@ -200,3 +200,13 @@ See [offline observer data](modules.md#offline-observer-data).
 Scroll to see lower sections on short displays. The GNOME date defaults to
 the local `YYYY-MM-DD`, with time shown separately in the center. An explicit
 `[modules.calendar]` `date_format` still takes precedence.
+
+### Classic top-bar keyboard shortcuts
+
+To enable the native Run and Workspaces shortcuts, source
+[`examples/hyprdeck-navigation.conf`](../examples/hyprdeck-navigation.conf) from
+your Hyprland configuration. Super alone opens Run. Super+Tab opens Workspaces
+and cycles the selection while you hold Super; release Super to focus the
+selected window. Super+Shift+Tab cycles backward. Clicking either bar icon
+opens the same drawer for search. Escape or an outside click dismisses it.
+Keep an existing Super+D launcher binding as a fallback if desired.

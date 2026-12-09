@@ -249,6 +249,8 @@ impl App {
             && ["calendar", "clock", "lunar"]
                 .iter()
                 .all(|id| panel_def.modules_center.iter().any(|member| member == id));
+        let navigation_bar = self.config.theme == "gnome_classic" && panel_def.edge == Edge::Top;
+        panel.square_side_cells = navigation_bar;
         let modules: Vec<Box<dyn PanelModule>> = all_ids
             .iter()
             .filter_map(|id| {
@@ -267,6 +269,21 @@ impl App {
                             table.insert(section.into(), existing.clone());
                         }
                     }
+                    if !table.contains_key("hyprcube_command")
+                        && let Some(command) = self
+                            .config
+                            .module_config("hyprcube")
+                            .and_then(|config| config.get("command"))
+                    {
+                        table.insert("hyprcube_command".into(), command.clone());
+                    }
+                    toml::Value::Table(table)
+                } else {
+                    config
+                };
+                let config = if navigation_bar && id.as_str() == "menu_button" {
+                    let mut table = config.as_table().cloned().unwrap_or_default();
+                    table.insert("_native_run_drawer".into(), toml::Value::Boolean(true));
                     toml::Value::Table(table)
                 } else {
                     config

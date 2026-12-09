@@ -211,7 +211,7 @@ mod tests {
         toml::Value::Table(toml::map::Map::new())
     }
 
-    fn icon_theme(slot_size: f32) -> ThemeContext {
+    pub(super) fn icon_theme(slot_size: f32) -> ThemeContext {
         ThemeContext {
             colors: ColorPalette {
                 background: [30, 30, 30, 255],

@@ -126,30 +126,8 @@ impl PanelModule for WorkspaceDrawerModule {
         false // The top-bar glyph itself is stateless.
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let b = draw::top_bar_glyph(bounds, theme);
-        let ink = theme.colors.foreground;
-        let t = (b.width / 9.).round().max(1.);
-        let corner = (b.width / 4.0).round().max(t);
-        // Stacked windows with square ends; match the chevrons' optical footprint.
-        draw::fill_rect(
-            canvas,
-            Rect::new(b.x + corner, b.y, b.width - corner, t),
-            ink,
-        );
-        draw::fill_rect(
-            canvas,
-            Rect::new(b.x + b.width - t, b.y, t, b.height - corner),
-            ink,
-        );
-        let r = Rect::new(b.x, b.y + corner, b.width - corner, b.height - corner);
-        draw::fill_rect(canvas, Rect::new(r.x, r.y, r.width, t), ink);
-        draw::fill_rect(canvas, Rect::new(r.x, r.y + r.height - t, r.width, t), ink);
-        draw::fill_rect(canvas, Rect::new(r.x, r.y + t, t, r.height - 2. * t), ink);
-        draw::fill_rect(
-            canvas,
-            Rect::new(r.x + r.width - t, r.y + t, t, r.height - 2. * t),
-            ink,
-        );
+        let icon = draw::icon_content_rect(bounds, theme.icon_padding);
+        draw::draw_menu_icon(canvas, icon, theme.colors.foreground);
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
         EventResult::Ignored
@@ -681,6 +659,38 @@ mod tests {
             ..Default::default()
         };
         WorkspaceDrawer::new(Arc::new(Mutex::new(snap)))
+    }
+
+    #[test]
+    fn top_bar_reuses_the_original_nine_square_grid() {
+        let mut picture = Pixmap::new(30, 30).unwrap();
+        let mut original = Pixmap::new(30, 30).unwrap();
+        let bounds = Rect::new(0., 0., 30., 30.);
+        let theme = crate::tests::icon_theme(30.);
+        WorkspaceDrawerModule::new().render(&mut picture, &theme, bounds);
+        draw::draw_menu_icon(
+            &mut original,
+            draw::icon_content_rect(bounds, theme.icon_padding),
+            theme.colors.foreground,
+        );
+        assert_eq!(picture.data(), original.data());
+        let filled = |x, y| picture.pixel(x, y).unwrap().alpha() > 127;
+        let midlines = |horizontal| {
+            (0..30)
+                .filter(|&p| {
+                    if horizontal {
+                        filled(p, 15)
+                    } else {
+                        filled(15, p)
+                    }
+                })
+                .fold((0, None), |(count, last), p| {
+                    (count + u32::from(last != p.checked_sub(1)), Some(p))
+                })
+                .0
+        };
+        assert_eq!(midlines(true), 3);
+        assert_eq!(midlines(false), 3);
     }
 
     #[test]

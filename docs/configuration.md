@@ -160,7 +160,7 @@ drawer trigger replaces it; clicking the same trigger, the bar away from
 its triggers, or the desktop closes it. The first click on the desktop or
 an application dismisses the drawer, without also clicking through.
 
-### Time Details
+### SpaceTime Details
 
 Classic GNOME keeps the Moon indicator, cyan clock, and date as three top-bar
 widgets. The Earth Moon icon is cyan above the configured observer’s horizon
@@ -188,12 +188,15 @@ For the date grid headings:
 weekday_labels = "short" # Three letters (default); "single" uses one.
 ```
 
-Click a sky card to expand it, then click the location to type a city name,
+Use the location button next to SpaceTime Details to type a city name,
 postal code (optionally add its country code), or signed latitude and
-longitude such as `44.352, -68.225`. Sol and Luna can display different places
-without changing your configured default. Searches never leave the computer.
-Named and postal searches use a local GeoNames index; arbitrary coordinates do
-not need it. See [offline observer data](modules.md#offline-observer-data).
+longitude such as `44.352, -68.225`. One location sets the drawer's clock,
+calendar date, and both sky charts. The selection stays in effect across
+drawer opens and monitors until the panel restarts or you choose another
+location. This does not change the top bar or your saved default. Searches
+never leave the computer. Named and postal searches use a local GeoNames
+index; coordinates do not need it and use the device time zone.
+See [offline observer data](modules.md#offline-observer-data).
 Scroll to see lower sections on short displays. The GNOME date defaults to
 the local `YYYY-MM-DD`, with time shown separately in the center. An explicit
 `[modules.calendar]` `date_format` still takes precedence.

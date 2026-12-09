@@ -255,22 +255,40 @@ impl LunarModule {
         }
     }
 
-    pub(crate) fn solar_popup_content(&self) -> Option<Box<dyn PopupContent>> {
-        let observer = ObserverPicker::new(&self.config);
-        let sky_body = local_sky::SkyBody::Sun;
-        let track = observer
-            .current()
-            .track(sky_body, chrono::Utc::now().timestamp());
-        Some(Box::new(LunarPopup {
-            observer: Some(observer),
+    fn terrestrial_popup(&self, sky_body: local_sky::SkyBody, utc: i64) -> LunarPopup {
+        let group = crate::time_details::drawer_observer();
+        if let Some(shared) = &group {
+            shared.configure(&self.config);
+        }
+        let observer = group.is_none().then(|| ObserverPicker::new(&self.config));
+        let mut popup = LunarPopup {
+            observer,
+            group,
+            revision: None,
+            next_solar: None,
+            solar_search_day: None,
             sky_body,
-            track,
+            track: None,
             expanded: false,
             phase_fraction: 0.5,
             illumination_fraction: 1.,
             phase_name: String::new(),
-            body_name: "Sol".into(),
-        }))
+            body_name: if sky_body == local_sky::SkyBody::Moon {
+                "Luna"
+            } else {
+                "Sol"
+            }
+            .into(),
+        };
+        popup.recompute_at(utc);
+        popup
+    }
+
+    pub(crate) fn solar_popup_content(&self) -> Option<Box<dyn PopupContent>> {
+        Some(Box::new(self.terrestrial_popup(
+            local_sky::SkyBody::Sun,
+            chrono::Utc::now().timestamp(),
+        )))
     }
 
     fn bar_color(&self, theme: &ThemeContext) -> Color {
@@ -512,31 +530,25 @@ impl PanelModule for LunarModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        let body = self.body;
         let now = chrono::Local::now();
-        let phase_fraction = if body == Body::Luna {
-            local_sky::lunar_phase(now.timestamp())
-        } else {
-            phase_angle(body, now.date_naive())
-        };
-        let illumination_fraction = (1.0 - (std::f64::consts::TAU * phase_fraction).cos()) / 2.0;
-        let observer = if body == Body::Luna {
-            Some(ObserverPicker::new(&self.config))
-        } else {
-            None
-        };
-        let sky_body = local_sky::SkyBody::Moon;
-        let track = observer
-            .as_ref()
-            .and_then(|o| o.current().track(sky_body, now.timestamp()));
+        if self.body == Body::Luna || crate::time_details::drawer_observer().is_some() {
+            return Some(Box::new(
+                self.terrestrial_popup(local_sky::SkyBody::Moon, now.timestamp()),
+            ));
+        }
+        let phase_fraction = phase_angle(self.body, now.date_naive());
         Some(Box::new(LunarPopup {
             expanded: false,
-            observer,
-            sky_body,
-            track,
+            observer: None,
+            group: None,
+            revision: None,
+            next_solar: None,
+            solar_search_day: None,
+            sky_body: local_sky::SkyBody::Moon,
+            track: None,
             phase_fraction,
             body_name: self.config.body.clone(),
-            illumination_fraction,
+            illumination_fraction: (1.0 - (std::f64::consts::TAU * phase_fraction).cos()) / 2.0,
             phase_name: phase_name_for_angle(phase_fraction).label().to_owned(),
         }))
     }
@@ -621,6 +633,10 @@ pub struct LunarPopup {
     sky_body: local_sky::SkyBody,
     expanded: bool,
     observer: Option<ObserverPicker>,
+    group: Option<std::sync::Arc<crate::time_details::GroupObserver>>,
+    revision: Option<u64>,
+    next_solar: Option<local_sky::Crossing>,
+    solar_search_day: Option<i64>,
     track: Option<local_sky::Track>,
     phase_fraction: f64,
     body_name: String,
@@ -630,7 +646,7 @@ pub struct LunarPopup {
 
 impl PopupContent for LunarPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
-        if self.observer.is_some() {
+        if self.observer.is_some() || self.group.is_some() {
             Size::new(348., if self.expanded { 252. } else { 205. })
         } else {
             Size::new(220., 180.)
@@ -638,8 +654,12 @@ impl PopupContent for LunarPopup {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        if let Some(observer) = &self.observer {
-            self.render_local_sky(canvas, theme, bounds, observer);
+        if let Some((observer, _)) = self.group.as_ref().and_then(|g| g.snapshot()) {
+            self.render_local_sky(canvas, theme, bounds, &observer, None);
+            return;
+        }
+        if let Some(picker) = &self.observer {
+            self.render_local_sky(canvas, theme, bounds, picker.current(), Some(picker));
             return;
         }
         let moon_size = 80.0;
@@ -698,6 +718,23 @@ impl PopupContent for LunarPopup {
     }
 
     fn update(&mut self) -> bool {
+        if let Some(group) = &self.group {
+            let utc = group.utc();
+            if let Some((observer, revision)) = group.snapshot() {
+                let minute = utc.div_euclid(60);
+                if self.revision != Some(revision)
+                    || self
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.minute != minute)
+                    || self.next_solar.is_some_and(|event| event.utc <= utc)
+                {
+                    self.update_group(&observer, revision, utc);
+                    return true;
+                }
+            }
+            return false;
+        }
         let utc = chrono::Utc::now().timestamp();
         let (paint, selected) = self
             .observer
@@ -714,11 +751,12 @@ impl PopupContent for LunarPopup {
 
 #[path = "lunar/sky_view.rs"]
 mod sky_view;
-use observer::Observer;
-use picker::ObserverPicker;
+pub(crate) use observer::Observer;
+pub(crate) use picker::ObserverPicker;
+pub(crate) use sky_view::{picker_row, render_picker, render_picker_menu};
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chrono::TimeZone as _;
 
@@ -906,7 +944,7 @@ mod tests {
         }
     }
 
-    pub(super) fn test_theme() -> ThemeContext {
+    pub(crate) fn test_theme() -> ThemeContext {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         ThemeContext {
             colors: ColorPalette {

@@ -79,7 +79,7 @@ fn picker_input(menu: Rect) -> Rect {
     )
 }
 
-fn picker_row(menu: Rect, row: usize) -> Rect {
+pub(crate) fn picker_row(menu: Rect, row: usize) -> Rect {
     let row_height = (menu.height - PICKER_HEADER - PICKER_FOOTER) / picker::ROWS as f32;
     Rect::new(
         menu.x + PICKER_PAD,
@@ -90,7 +90,10 @@ fn picker_row(menu: Rect, row: usize) -> Rect {
 }
 
 fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPicker) {
-    let r = picker_button(b);
+    render_picker(pm, t, picker_button(b), o);
+}
+
+pub(crate) fn render_picker(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: &ObserverPicker) {
     render_utils::fill_rounded_rect(pm, r, if o.open { CYAN } else { BLUE }, 5.);
     render_utils::fill_rounded_rect(
         pm,
@@ -108,11 +111,10 @@ fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &Observer
     );
 }
 
-fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &ObserverPicker) {
+pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: &ObserverPicker) {
     if !o.open {
         return;
     }
-    let r = picker_menu(b);
     render_utils::fill_rounded_rect(pm, r, BLUE, 6.);
     render_utils::fill_rounded_rect(
         pm,
@@ -310,10 +312,37 @@ impl LunarPopup {
     }
 
     pub(super) fn recompute_at(&mut self, utc: i64) {
+        if let Some((observer, revision)) = self.group.as_ref().and_then(|group| group.snapshot()) {
+            let utc = self.group.as_ref().map_or(utc, |group| group.utc());
+            self.update_group(&observer, revision, utc);
+            return;
+        }
         self.track = self
             .observer
             .as_ref()
             .and_then(|o| o.current().track(self.sky_body, utc));
+        self.set_lunar_phase(utc);
+    }
+
+    pub(super) fn update_group(&mut self, observer: &Observer, revision: u64, utc: i64) {
+        if self.revision != Some(revision) {
+            self.next_solar = None;
+            self.solar_search_day = None;
+        }
+        self.revision = Some(revision);
+        self.track = observer.track(self.sky_body, utc);
+        if self.sky_body == SkyBody::Sun
+            && let Some(track) = &self.track
+            && (self.next_solar.is_some_and(|event| event.utc <= utc)
+                || (self.next_solar.is_none() && self.solar_search_day != Some(track.day.0)))
+        {
+            self.next_solar = observer.next_solar_event(track, utc);
+            self.solar_search_day = Some(track.day.0);
+        }
+        self.set_lunar_phase(utc);
+    }
+
+    fn set_lunar_phase(&mut self, utc: i64) {
         if self.sky_body == SkyBody::Moon {
             self.phase_fraction = local_sky::lunar_phase(utc);
             self.illumination_fraction =
@@ -336,11 +365,12 @@ impl LunarPopup {
         bounds: Rect,
         utc: i64,
     ) -> PopupEventResult {
-        let Some(picker) = self.observer.as_mut() else {
-            return PopupEventResult::Ignored;
-        };
         if let InputEvent::KeyPress { key, modifiers } = *event {
-            return match picker.key(key, modifiers) {
+            return match self
+                .observer
+                .as_mut()
+                .and_then(|picker| picker.key(key, modifiers))
+            {
                 Some(changed) => {
                     if changed {
                         self.recompute_at(utc);
@@ -362,6 +392,13 @@ impl LunarPopup {
         if bounds.width < 260. || bounds.height < 200. || !bounds.contains(at) {
             return PopupEventResult::Ignored;
         }
+        if self.group.is_some() {
+            self.expanded = !self.expanded;
+            return PopupEventResult::Handled;
+        }
+        let Some(picker) = &mut self.observer else {
+            return PopupEventResult::Ignored;
+        };
         if self.expanded && picker_button(bounds).contains(at) {
             picker.toggle();
         } else if picker.open {
@@ -384,12 +421,13 @@ impl LunarPopup {
         pm: &mut Pixmap,
         t: &ThemeContext,
         b: Rect,
-        picker: &ObserverPicker,
+        o: &Observer,
+        picker: Option<&ObserverPicker>,
     ) {
         if b.width < 180. || b.height < 42. {
             return;
         }
-        let o = picker.current();
+        let grouped = picker.is_none();
         let line = |pm: &mut Pixmap, p: Point, q: Point, color: Color, width: f32| {
             render_utils::draw_line(pm, p, q, color, width);
         };
@@ -417,8 +455,26 @@ impl LunarPopup {
             14.,
             CYAN,
         );
-        if interactive {
-            render_picker_button(pm, t, b, picker);
+        if grouped {
+            let heading = if solar {
+                self.next_solar.map_or_else(String::new, |event| {
+                    let utc = self.group.as_ref().map_or(0, |group| group.utc());
+                    o.solar_event_label(event, utc)
+                })
+            } else {
+                format!("{:.0}% Lit", self.illumination_fraction * 100.)
+            };
+            text(
+                pm,
+                &heading,
+                6. + name_width + 8.,
+                3.,
+                b.width - name_width - 93.,
+                13.,
+                WHITE,
+            );
+        } else if let Some(p) = picker.filter(|_| interactive) {
+            render_picker_button(pm, t, b, p);
         } else {
             text(
                 pm,
@@ -440,15 +496,17 @@ impl LunarPopup {
                 13.,
                 GRAY,
             );
-            if interactive {
-                render_picker_menu(pm, t, b, picker);
+            if let Some(picker) = picker.filter(|_| interactive) {
+                render_picker_menu(pm, t, picker_menu(b), picker);
             }
             return;
         };
         let pos = track.now;
         altitude_status(pm, b, t, pos.alt);
-        let date = o.date_label(track.minute * 60);
-        text(pm, &date, 6., 22., b.width - 12., 11., GRAY);
+        if !grouped {
+            let date = o.date_label(track.minute * 60);
+            text(pm, &date, 6., 22., b.width - 12., 11., GRAY);
+        }
         if b.height < 200. || b.width < 260. {
             return;
         }
@@ -473,6 +531,8 @@ impl LunarPopup {
                 min % 60,
                 o.event_clock(track, track.noon)
             )
+        } else if grouped {
+            self.phase_name.clone()
         } else {
             format!(
                 "{} · {:.0}% lit",
@@ -641,7 +701,9 @@ impl LunarPopup {
                 11.,
                 GRAY,
             );
-            render_picker_menu(pm, t, b, picker);
+            if let Some(picker) = picker {
+                render_picker_menu(pm, t, picker_menu(b), picker);
+            }
         }
     }
 }
@@ -657,6 +719,10 @@ mod tests {
             sky_body: body,
             expanded: false,
             observer: Some(observer),
+            group: None,
+            revision: None,
+            next_solar: None,
+            solar_search_day: None,
             track,
             phase_fraction: local_sky::lunar_phase(utc),
             body_name: String::new(),

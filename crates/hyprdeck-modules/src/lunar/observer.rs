@@ -3,7 +3,7 @@ use super::{
     local_sky::{self, SkyBody, Track},
     places::Place,
 };
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 use jiff::{Timestamp, tz::TimeZone};
 
 const ROCHESTER: Preset = Preset(
@@ -82,7 +82,7 @@ impl ObserverClock {
 }
 
 #[derive(Clone)]
-pub(super) struct Observer {
+pub(crate) struct Observer {
     pub label: String,
     coords: Option<(f64, f64)>,
     clock: ObserverClock,
@@ -129,7 +129,7 @@ impl Observer {
         }
     }
 
-    pub fn from_place(place: &Place) -> Self {
+    pub(super) fn from_place(place: &Place) -> Self {
         Self {
             label: place.label.clone(),
             coords: Some(place.coords),
@@ -140,7 +140,7 @@ impl Observer {
         }
     }
 
-    pub fn quick_places(&self) -> Vec<Place> {
+    pub(super) fn quick_places(&self) -> Vec<Place> {
         CITIES
             .iter()
             .filter(|p| self.coords != Some((p.1, p.2)))
@@ -152,10 +152,70 @@ impl Observer {
             .collect()
     }
 
-    pub fn track(&self, body: SkyBody, utc: i64) -> Option<Track> {
+    pub(crate) fn civil_time(&self, utc: i64) -> (DateTime<FixedOffset>, String) {
+        let instant = DateTime::from_timestamp(utc, 0).unwrap_or(DateTime::UNIX_EPOCH);
+        if let ObserverClock::City(zone) = &self.clock
+            && let Ok(t) = Timestamp::from_second(utc)
+        {
+            let zoned = t.to_zoned(zone.clone());
+            if let Some(offset) = FixedOffset::east_opt(zoned.offset().seconds()) {
+                return (
+                    instant.with_timezone(&offset),
+                    zoned.strftime("%Z").to_string(),
+                );
+            }
+        }
+        (
+            instant.with_timezone(&Local).fixed_offset(),
+            "Device time".into(),
+        )
+    }
+
+    pub(super) fn track(&self, body: SkyBody, utc: i64) -> Option<Track> {
         let (lat, lon) = self.coords?;
         let (start, end) = self.clock.bounds(utc)?;
         Some(Track::for_day(body, utc, lat, lon, start, end))
+    }
+
+    pub(super) fn next_solar_event(&self, today: &Track, utc: i64) -> Option<local_sky::Crossing> {
+        if let Some(event) = today.crossings.iter().find(|event| event.utc > utc) {
+            return Some(*event);
+        }
+        let mut start = today.day.1;
+        // A polar night/day can last months. Cache this search in the popup
+        // until the next crossing or observer change, rather than doing it every minute.
+        for _ in 0..370 {
+            let day = self.track(SkyBody::Sun, start)?;
+            if let Some(event) = day.crossings.first() {
+                return Some(*event);
+            }
+            if day.day.1 <= start {
+                break;
+            }
+            start = day.day.1;
+        }
+        None
+    }
+
+    pub(super) fn solar_event_label(&self, event: local_sky::Crossing, utc: i64) -> String {
+        let kind = match event.kind {
+            local_sky::CrossingKind::Rise => "Sunrise",
+            local_sky::CrossingKind::Set => "Sunset",
+        };
+        let today = self.civil_time(utc).0.date_naive();
+        let event_date = self.civil_time(event.utc).0.date_naive();
+        let when = if event_date == today {
+            String::new()
+        } else if today.succ_opt() == Some(event_date) {
+            "tomorrow ".into()
+        } else {
+            format!("{} ", event_date.format("%b %-d"))
+        };
+        let clock = self
+            .clock
+            .format((event.utc + 30).div_euclid(60) * 60, "%H:%M")
+            .unwrap_or_default();
+        format!("{kind} {when}{clock}")
     }
 
     pub fn date_label(&self, utc: i64) -> String {
@@ -166,7 +226,7 @@ impl Observer {
         format!("{date} · {}", self.clock.label())
     }
 
-    pub fn event_clock(&self, track: &Track, utc: i64) -> String {
+    pub(super) fn event_clock(&self, track: &Track, utc: i64) -> String {
         self.clock
             .format(track.event_minute(utc), "%H:%M")
             .unwrap_or_default()

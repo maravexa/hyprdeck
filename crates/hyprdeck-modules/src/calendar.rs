@@ -302,6 +302,7 @@ const EXTRA_DETAIL_LINE: f32 = 20.;
 const INSET: f32 = 6.;
 
 pub struct CalendarPopup {
+    group: Option<std::sync::Arc<crate::time_details::GroupObserver>>,
     today: NaiveDate,
     selected: NaiveDate,
     view: View,
@@ -473,6 +474,7 @@ impl CalendarPopup {
             Weekday::Mon
         };
         Self {
+            group: crate::time_details::drawer_observer(),
             today,
             selected: today,
             view,
@@ -1377,7 +1379,16 @@ impl PopupContent for CalendarPopup {
     }
 
     fn update(&mut self) -> bool {
-        self.set_today(Local::now().date_naive())
+        let date = self
+            .group
+            .as_ref()
+            .and_then(|group| {
+                group
+                    .snapshot()
+                    .map(|(observer, _)| observer.civil_time(group.utc()).0.date_naive())
+            })
+            .unwrap_or_else(|| Local::now().date_naive());
+        self.set_today(date)
     }
 }
 #[cfg(test)]

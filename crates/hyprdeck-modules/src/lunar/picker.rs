@@ -9,13 +9,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const ROWS: usize = places::LIMIT + 1;
 
-pub(super) struct ObserverPicker {
+pub(crate) struct ObserverPicker {
     configured: Observer,
     current: Observer,
+    is_default: bool,
     config_path: Option<PathBuf>,
     pub open: bool,
     pub query: String,
-    pub rows: Vec<Choice>,
+    pub(super) rows: Vec<Choice>,
     pub highlight: usize,
     hint: &'static str,
     pending: Option<mpsc::Receiver<places::Results>>,
@@ -32,6 +33,7 @@ impl ObserverPicker {
         let configured = Observer::from_config(config);
         Self {
             current: configured.clone(),
+            is_default: true,
             configured,
             config_path: places::path_override(config.places_path.as_deref()),
             open: false,
@@ -48,11 +50,24 @@ impl ObserverPicker {
         &self.current
     }
 
-    pub fn label(&self, row: &Choice) -> String {
+    pub(crate) fn memorized(&self) -> Option<Observer> {
+        (!self.is_default).then(|| self.current.clone())
+    }
+
+    pub(crate) fn restore(&mut self, observer: Observer) {
+        self.current = observer;
+        self.is_default = false;
+    }
+
+    pub(super) fn label(&self, row: &Choice) -> String {
         match row {
             Choice::Default => format!("{} · Default", self.configured.label),
             Choice::Place(place) => place.label.clone(),
         }
+    }
+
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn hint(&self) -> &str {
@@ -128,8 +143,14 @@ impl ObserverPicker {
 
     pub fn apply(&mut self, row: usize) -> bool {
         self.current = match self.rows.get(row) {
-            Some(Choice::Default) => self.configured.clone(),
-            Some(Choice::Place(place)) => Observer::from_place(place),
+            Some(Choice::Default) => {
+                self.is_default = true;
+                self.configured.clone()
+            }
+            Some(Choice::Place(place)) => {
+                self.is_default = false;
+                Observer::from_place(place)
+            }
             None => return false,
         };
         self.close();

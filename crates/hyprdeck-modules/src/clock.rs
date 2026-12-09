@@ -4,7 +4,7 @@
 //! `update()` returns `true` only when the formatted string changes, so a
 //! `"%H:%M"` format (no seconds) triggers redraws once per minute.
 
-use chrono::{DateTime, Local, TimeZone as _, Timelike};
+use chrono::{DateTime, FixedOffset, Local, TimeZone as _, Timelike};
 use serde::Deserialize;
 
 use hyprdeck_core::{
@@ -184,6 +184,8 @@ impl PanelModule for ClockModule {
 /// The Clock card shares one time sample between its digital and analog faces.
 pub struct ClockPopup {
     now: DateTime<Local>,
+    group: Option<std::sync::Arc<crate::time_details::GroupObserver>>,
+    observer_time: Option<(DateTime<FixedOffset>, String)>,
     dial_accent: Option<[u8; 4]>,
     format: String,
 }
@@ -192,6 +194,8 @@ impl ClockPopup {
     fn new(dial_accent: Option<[u8; 4]>, format: &str) -> Self {
         Self {
             now: Local::now(),
+            group: crate::time_details::drawer_observer(),
+            observer_time: None,
             dial_accent,
             format: if dial_accent.is_some() && format != "%H:%M" {
                 format.into()
@@ -201,11 +205,17 @@ impl ClockPopup {
         }
     }
 
+    fn shown_time(&self) -> DateTime<FixedOffset> {
+        self.observer_time
+            .as_ref()
+            .map_or_else(|| self.now.fixed_offset(), |(time, _)| *time)
+    }
+
     fn digits(&self) -> String {
         use std::fmt::Write as _;
         let mut digits = String::new();
-        if write!(&mut digits, "{}", self.now.format(&self.format)).is_err() {
-            digits = self.now.format("%H:%M:%S").to_string();
+        if write!(&mut digits, "{}", self.shown_time().format(&self.format)).is_err() {
+            digits = self.shown_time().format("%H:%M:%S").to_string();
         }
         if self.dial_accent.is_some() {
             space_time_colons(&digits)
@@ -309,7 +319,11 @@ impl PopupContent for ClockPopup {
             .as_deref()
             .unwrap_or(&theme.fonts.family);
         let digits = self.digits();
-        let timezone = self.now.format("%Z (UTC%:z)").to_string();
+        let timezone = if let Some((now, zone)) = &self.observer_time {
+            format!("{zone} (UTC{})", now.format("%:z"))
+        } else {
+            self.now.format("%Z (UTC%:z)").to_string()
+        };
         let accent = self.dial_accent.unwrap_or(theme.colors.foreground);
         let mut text = bounds;
         let grouped = self.dial_accent.is_some();
@@ -323,7 +337,7 @@ impl PopupContent for ClockPopup {
                     bounds.x + bounds.width - right_width / 2.,
                     bounds.y + 1. + radius,
                 );
-                draw_dial(canvas, center, radius, accent, self.now);
+                draw_dial(canvas, center, radius, accent, self.shown_time());
                 text.width -= right_width;
             }
             render_utils::draw_text(
@@ -367,6 +381,20 @@ impl PopupContent for ClockPopup {
     }
 
     fn update(&mut self) -> bool {
+        if let Some(group) = &self.group
+            && let Some((observer, _)) = group.snapshot()
+        {
+            let (now, zone) = observer.civil_time(group.utc());
+            let changed = self.observer_time.as_ref().is_none_or(|(previous, label)| {
+                previous.timestamp() != now.timestamp()
+                    || previous.offset() != now.offset()
+                    || *label != zone
+            });
+            if changed {
+                self.observer_time = Some((now, zone));
+            }
+            return changed;
+        }
         let now = Local::now();
         if now.timestamp() == self.now.timestamp() {
             return false;

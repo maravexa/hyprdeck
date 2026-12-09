@@ -68,26 +68,23 @@ between differently scaled outputs does not change the logical dimensions of a d
 
 ## Luna and Sol sky charts
 
-Luna (Moon) and Sol (Sun) share the Time Details drawer. Each uses a simple
-horizon dial and an elevation chart for the computer's local day, with rise
-and set marked in local time. Each header shows the observer location and
-signed elevation and a matching up or down triangle. The markers use the
-current Moon phase or a Sun star. Click a card to toggle its bearing,
-visibility notes, and offline observer selector. Type a city, postal code,
-or latitude and longitude. Labels distinguish candidate places and countries.
-The bottom summarizes lunar illumination or daylight duration and solar noon. UV is not inferred
-from elevation: it requires a separate weather data source.
+Luna (Moon) and Sol (Sun) share the location selected at the top of the
+SpaceTime Details drawer with Clock and Calendar. Each card shows geometric
+elevation and a matching up or down triangle. Luna's heading shows lunar
+illumination; Sol's shows the next sunrise or sunset. Below are a horizon
+dial and an elevation chart for the chosen place's civil day, with rise
+and set shown in that time zone. Click a sky card to expand its bearing
+and visibility notes. Sol also shows daylight duration and solar noon.
+UV is not inferred from elevation: it requires a separate weather data source.
 
-Rochester, NY is the default observer location. To change it for both cards,
+Rochester, NY is the default observer location. To change the default,
 set both coordinates under `[modules.lunar]`: `latitude` (positive north)
 and `longitude` (positive east); `observer_name` is an optional label.
-Partial or invalid coordinates suppress local sky calculations rather than
-silently choosing a different city. Clock times follow the computer's time
-zone for custom coordinates. Built-in city choices use their local time zones
-when the system time-zone data is available. Their selection does not alter
-configuration. The calculations run
-locally without a network request and estimate rise and set for an unobstructed
-horizon. Other configured celestial bodies retain the phase-only view.
+Partial or invalid coordinates suppress sky calculations rather than
+silently choosing a different city. Coordinates use the device time zone;
+named places and postal codes use their IANA time zone when known. The
+location choice in the drawer does not alter configuration or the top bar.
+Other celestial bodies retain the phase-only standalone view.
 
 The Moon model uses
 [Schlyter's lunar orbital elements and perturbations](https://stjarnhimlen.se/comp/ppcomp.html)

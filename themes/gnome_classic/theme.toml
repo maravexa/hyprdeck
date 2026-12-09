@@ -6,7 +6,7 @@ edge     = "top"
 height   = 34
 layout   = "horizontal"
 auto_hide = { mode = "disabled" }
-modules_start  = ["menu_button", "hyprcube"]
+modules_start  = ["menu_button", "workspace_drawer"]
 modules_center = ["lunar", "clock", "calendar"]
 modules_end    = ["notification_history", "quick_controls"]
 

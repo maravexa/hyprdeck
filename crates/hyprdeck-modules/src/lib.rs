@@ -17,6 +17,7 @@ pub mod sound;
 pub mod time_details;
 pub mod weather;
 pub mod window_list;
+pub mod workspace_drawer;
 pub mod workspaces;
 
 pub use calendar::CalendarModule;
@@ -76,6 +77,7 @@ pub fn create_module(
                 ClockModule::new(cfg)
             }))
         }
+        workspace_drawer::ID => Some(Box::new(workspace_drawer::WorkspaceDrawerModule::new())),
         "workspaces" => {
             let cfg = parse_module_config::<workspaces::WorkspacesConfig>(id, config);
             Some(Box::new(WorkspacesModule::new(cfg)))
@@ -175,6 +177,7 @@ pub fn builtin_module_ids() -> &'static [&'static str] {
         "weather",
         "window_list",
         "workspaces",
+        workspace_drawer::ID,
     ]
 }
 

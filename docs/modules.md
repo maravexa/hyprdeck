@@ -122,3 +122,10 @@ is not committed to this repository.
 On a horizontal top bar, the center cluster shares one hover outline. Start and end widgets each get their own outline, with a darker fill behind the hovered cell or cluster.
 
 On the Classic top bar the left and right cells are fixed squares; their hover outlines extend slightly past the cells. Run and Workspaces open on the left, between the panel bars. They share the existing one-drawer-at-a-time behavior with the right side. Run opens installed desktop apps, not arbitrary shell input.
+
+Workspaces shows live thumbnails alongside the window names on stable Hyprland
+0.57 or later with a `grim` build that supports `-T`. Older or unsupported
+sessions retain compact cards. Only visible rows are requested, matched by
+the compositor’s stable toplevel ID (not title or application name). Preview
+pixels are kept in memory only while the drawer is open. No whole-screen
+capture is substituted when a window cannot provide a thumbnail.

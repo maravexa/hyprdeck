@@ -10,7 +10,7 @@ use hyprdeck_core::{
     PopupContent, PopupEventResult, Rect, Size, ThemeContext, UpdateContext,
 };
 
-use crate::{icon_utils, render_utils as draw};
+use crate::{icon_utils, render_utils as draw, window_preview::PreviewSession};
 
 pub const ID: &str = "workspace_drawer";
 const BG: [u8; 4] = [11, 21, 43, 235];
@@ -22,6 +22,8 @@ const HIGHLIGHT: [u8; 4] = [39, 74, 99, 245];
 const TOP: f32 = 95.;
 const GROUP: f32 = 29.;
 const ROW: f32 = 48.;
+const PREVIEW_ROW: f32 = 84.;
+const PREVIEW_WIDTH: f32 = 120.;
 const MARGIN: f32 = 12.;
 const MAX_QUERY_CHARS: usize = 160;
 
@@ -166,6 +168,8 @@ struct WorkspaceDrawer {
     hover: Option<String>,
     scroll: f32,
     reveal_selection: bool,
+    previews: Option<PreviewSession>,
+    preview_revision: u64,
 }
 
 impl WorkspaceDrawer {
@@ -188,6 +192,8 @@ impl WorkspaceDrawer {
             hover: None,
             scroll: 0.,
             reveal_selection: true,
+            previews: PreviewSession::start(),
+            preview_revision: 0,
         };
         me.sync();
         if me.selected.is_none() {
@@ -333,8 +339,19 @@ impl WorkspaceDrawer {
         }
     }
 
+    fn row_height(&self, bounds: Rect) -> f32 {
+        if self.previews.is_some() && bounds.width >= 300. {
+            PREVIEW_ROW
+        } else {
+            ROW
+        }
+    }
+
     fn max_scroll(&self, bounds: Rect, entries: &[Entry]) -> f32 {
-        let content: f32 = entries.iter().map(entry_height).sum();
+        let content: f32 = entries
+            .iter()
+            .map(|item| entry_height(item, self.row_height(bounds)))
+            .sum();
         (content - (bounds.height - TOP - MARGIN)).max(0.)
     }
 
@@ -349,11 +366,13 @@ impl WorkspaceDrawer {
                 if let Entry::Window(i) = entry
                     && self.snapshot.windows[*i].address == address
                 {
-                    let visible = (bounds.height - TOP - MARGIN).max(ROW);
-                    offset = offset.clamp((y + ROW - visible).max(0.), y).min(max);
+                    let visible = (bounds.height - TOP - MARGIN).max(self.row_height(bounds));
+                    offset = offset
+                        .clamp((y + self.row_height(bounds) - visible).max(0.), y)
+                        .min(max);
                     break;
                 }
-                y += entry_height(entry);
+                y += entry_height(entry, self.row_height(bounds));
             }
         }
         offset
@@ -368,7 +387,7 @@ impl WorkspaceDrawer {
         let end = bounds.y + bounds.height - MARGIN;
         let mut y = start - self.offset(bounds, entries);
         entries.iter().filter_map(move |entry| {
-            let h = entry_height(entry);
+            let h = entry_height(entry, self.row_height(bounds));
             let r = Rect::new(bounds.x + MARGIN, y, bounds.width - 2. * MARGIN, h);
             y += h;
             (r.y >= start - 0.1 && r.y + h <= end + 0.1).then_some((entry, r))
@@ -398,10 +417,10 @@ impl WorkspaceDrawer {
     }
 }
 
-fn entry_height(entry: &Entry) -> f32 {
+fn entry_height(entry: &Entry, row: f32) -> f32 {
     match entry {
         Entry::Header(_) => GROUP,
-        Entry::Window(_) => ROW,
+        Entry::Window(_) => row,
     }
 }
 
@@ -461,6 +480,18 @@ impl PopupContent for WorkspaceDrawer {
             ink,
         );
         let entries = self.entries();
+        if let Some(previews) = &self.previews {
+            previews.visible(if self.row_height(bounds) == PREVIEW_ROW {
+                self.positions(bounds, &entries)
+                    .filter_map(|(row, _)| match row {
+                        Entry::Window(i) => Some(self.snapshot.windows[*i].address.clone()),
+                        Entry::Header(_) => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            });
+        }
         if entries.is_empty() {
             let note = if self.query.is_empty() {
                 "No running apps."
@@ -505,7 +536,36 @@ impl PopupContent for WorkspaceDrawer {
                         CARD
                     };
                     draw::fill_rounded_rect(canvas, r.inset(2., 0., 2., 0.), bg, 5.);
-                    let icon = Rect::new(r.x + 9., r.y + 9., 30., 30.);
+                    let icon = Rect::new(r.x + 9., r.center().y - 15., 30., 30.);
+                    let is_preview = r.height == PREVIEW_ROW;
+                    if is_preview {
+                        let tile = Rect::new(
+                            r.x + r.width - PREVIEW_WIDTH - 6.,
+                            r.y + 6.,
+                            PREVIEW_WIDTH,
+                            r.height - 12.,
+                        );
+                        draw::fill_rounded_rect(canvas, tile, BG, 4.);
+                        if let Some(img) = self.previews.as_ref().and_then(|p| p.get(&w.address)) {
+                            let scale = (tile.width / img.width() as f32)
+                                .min(tile.height / img.height() as f32);
+                            let (width, height) =
+                                (img.width() as f32 * scale, img.height() as f32 * scale);
+                            draw::draw_image(
+                                canvas,
+                                &img,
+                                Rect::new(
+                                    tile.center().x - width / 2.,
+                                    tile.center().y - height / 2.,
+                                    width,
+                                    height,
+                                ),
+                                1.,
+                            );
+                        } else {
+                            draw::draw_text_centered(canvas, "No preview", tile, font, 11., MUTED);
+                        }
+                    }
                     if let Some(img) = &meta.icon {
                         let ratio = (icon.width / img.width() as f32)
                             .min(icon.height / img.height() as f32);
@@ -525,8 +585,13 @@ impl PopupContent for WorkspaceDrawer {
                     } else {
                         draw::draw_menu_icon(canvas, icon.inset(3., 3., 3., 3.), MUTED);
                     }
-                    let label = Rect::new(r.x + 48., r.y + 3., r.width - 61., 20.);
-                    let detail = Rect::new(label.x, r.y + 23., label.width, 19.);
+                    let label = Rect::new(
+                        r.x + 48.,
+                        r.center().y - 21.,
+                        r.width - 61. - if is_preview { PREVIEW_WIDTH } else { 0. },
+                        20.,
+                    );
+                    let detail = Rect::new(label.x, label.y + 20., label.width, 19.);
                     draw::draw_text_ellipsis(canvas, &meta.name, label, font, 15., TEXT);
                     if !w.title.trim().is_empty()
                         && !w.title.trim().eq_ignore_ascii_case(&meta.name)
@@ -544,8 +609,10 @@ impl PopupContent for WorkspaceDrawer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let new_revision = self.previews.as_ref().map_or(0, PreviewSession::revision);
+        let changed = std::mem::replace(&mut self.preview_revision, new_revision) != new_revision;
         if self.snapshot == next {
-            return false;
+            return changed;
         }
         self.snapshot = next;
         self.sync();
@@ -624,8 +691,9 @@ impl PopupContent for WorkspaceDrawer {
             }
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
                 let entries = self.entries();
-                self.scroll = (self.offset(bounds, &entries) + dy.signum() * ROW)
-                    .clamp(0., self.max_scroll(bounds, &entries));
+                self.scroll = (self.offset(bounds, &entries)
+                    + dy.signum() * self.row_height(bounds))
+                .clamp(0., self.max_scroll(bounds, &entries));
                 self.reveal_selection = false;
                 self.hover = None;
             }

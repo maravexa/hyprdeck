@@ -2260,6 +2260,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let hypr_socket = ipc.command().socket_path().to_path_buf();
     info!("Connected to Hyprland IPC");
 
+    if let Ok(Ok(data)) = tokio::time::timeout(
+        Duration::from_millis(350),
+        ipc.command().request("j/version"),
+    )
+    .await
+        && let Ok(version) = serde_json::from_str::<serde_json::Value>(&data)
+        && version
+            .get("tag")
+            .and_then(|v| v.as_str())
+            .is_some_and(hyprdeck_modules::window_preview::can_capture)
+    {
+        hyprdeck_modules::window_preview::enable(hypr_socket.clone());
+    }
+
     // ── 5. Build App state (no outputs yet) ───────────────
     let app = App::new(config, theme_def, hyprdeck_modules::create_module);
 

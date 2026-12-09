@@ -17,6 +17,7 @@ pub mod sound;
 pub mod time_details;
 pub mod weather;
 pub mod window_list;
+pub mod window_preview;
 pub mod workspace_drawer;
 pub mod workspaces;
 

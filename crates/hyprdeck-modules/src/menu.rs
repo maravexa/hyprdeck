@@ -7,10 +7,10 @@ use serde::Deserialize;
 
 use hyprdeck_core::{
     Action, ConfigField, ConfigFieldType, EventResult, InputEvent, ModuleConfigSchema, MouseButton,
-    PanelModule, Pixmap, Rect, Size, ThemeContext, UpdateContext,
+    PanelModule, Pixmap, PopupContent, Rect, Size, ThemeContext, UpdateContext,
 };
 
-use crate::{icon_utils, render_utils};
+use crate::{icon_utils, render_utils, run_drawer::RunDrawer};
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -62,6 +62,7 @@ pub struct MenuModule {
     icon_image: Option<image::RgbaImage>,
     /// Whether the button is in a pressed-down visual state.
     pressed: bool,
+    native_run: bool,
 }
 
 impl MenuModule {
@@ -83,6 +84,14 @@ impl MenuModule {
             config,
             icon_image,
             pressed: false,
+            native_run: false,
+        }
+    }
+
+    pub fn new_run(config: MenuConfig) -> Self {
+        Self {
+            native_run: true,
+            ..Self::new(config)
         }
     }
 
@@ -97,6 +106,9 @@ impl PanelModule for MenuModule {
     }
 
     fn desired_size(&self, theme: &ThemeContext) -> Size {
+        if self.native_run {
+            return Size::new(theme.icon_slot_size, theme.icon_slot_size);
+        }
         let h = theme.fonts.size + theme.padding.top + theme.padding.bottom;
         let font_size = render_utils::effective_font_size(h, theme.fonts.size);
         let icon_w = if self.shows_icon() {
@@ -130,7 +142,7 @@ impl PanelModule for MenuModule {
             );
         }
 
-        if !self.shows_icon() && self.config.label == ">>" {
+        if self.native_run || (!self.shows_icon() && self.config.label == ">>") {
             render_utils::draw_launcher_chevrons(
                 canvas,
                 render_utils::top_bar_glyph(bounds, theme),
@@ -174,6 +186,9 @@ impl PanelModule for MenuModule {
     }
 
     fn handle_event(&mut self, event: &InputEvent, _bounds: Rect) -> EventResult {
+        if self.native_run {
+            return EventResult::Ignored;
+        }
         match event {
             InputEvent::MousePress {
                 button: MouseButton::Left,
@@ -194,6 +209,15 @@ impl PanelModule for MenuModule {
             }
             _ => EventResult::Ignored,
         }
+    }
+
+    fn has_popup(&self) -> bool {
+        self.native_run
+    }
+
+    fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
+        self.native_run
+            .then(|| Box::new(RunDrawer::new()) as Box<dyn PopupContent>)
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {

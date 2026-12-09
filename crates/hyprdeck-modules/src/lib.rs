@@ -11,6 +11,7 @@ pub mod notification_drawer;
 pub mod power;
 pub mod quick_controls;
 pub mod render_utils;
+mod run_drawer;
 pub mod shell;
 pub mod sound;
 pub mod time_details;

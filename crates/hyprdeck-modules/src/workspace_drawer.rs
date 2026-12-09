@@ -13,13 +13,10 @@ use hyprdeck_core::{
 use crate::{icon_utils, render_utils as draw, window_preview::PreviewSession};
 
 pub const ID: &str = "workspace_drawer";
-const BG: [u8; 4] = [11, 21, 43, 235];
-const CARD: [u8; 4] = [29, 42, 66, 235];
-const TEXT: [u8; 4] = [229, 239, 255, 255];
-const CYAN: [u8; 4] = [106, 222, 250, 255];
-const MUTED: [u8; 4] = [157, 175, 203, 255];
-const HIGHLIGHT: [u8; 4] = [39, 74, 99, 245];
-const TOP: f32 = 95.;
+pub const APPS_GROUP: &str = "apps";
+pub const DAEMONS_VIEW: &str = "daemons";
+const TABS: f32 = 44.;
+const TOP: f32 = 51.;
 const GROUP: f32 = 29.;
 const ROW: f32 = 48.;
 const PREVIEW_ROW: f32 = 84.;
@@ -93,9 +90,17 @@ impl Snapshot {
 
     fn name(&self, id: i32) -> String {
         match self.names.get(&id).filter(|s| !s.is_empty()) {
-            Some(s) if s == &id.to_string() => format!("Workspace {s}"),
+            Some(s) if s == &id.to_string() => {
+                format!(
+                    "Workspace {}",
+                    crate::workspaces::workspace_number_label(id)
+                )
+            }
             Some(s) => format!("Workspace {}", s.trim_start_matches("special:")),
-            None => format!("Workspace {id}"),
+            None => format!(
+                "Workspace {}",
+                crate::workspaces::workspace_number_label(id)
+            ),
         }
     }
 }
@@ -104,11 +109,21 @@ impl Snapshot {
 #[derive(Default)]
 pub struct WorkspaceDrawerModule {
     shared: Arc<Mutex<Snapshot>>,
+    pins: Vec<String>,
 }
 
 impl WorkspaceDrawerModule {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+impl WorkspaceDrawerModule {
+    pub(crate) fn with_pins(config: crate::daemon_bar::DaemonBarConfig) -> Self {
+        Self {
+            pins: crate::daemon_bar::app_classes(&config.apps),
+            ..Self::default()
+        }
     }
 }
 
@@ -143,9 +158,166 @@ impl PanelModule for WorkspaceDrawerModule {
     fn has_popup(&self) -> bool {
         true
     }
-    fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
-        Some(Box::new(WorkspaceDrawer::new(self.shared.clone())))
+    fn popup_group(&self) -> Option<&str> {
+        Some(APPS_GROUP)
     }
+
+    fn popup_can_retarget(&self) -> bool {
+        true
+    }
+
+    fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
+        let mut apps = WorkspaceDrawer::new(self.shared.clone());
+        apps.pins.clone_from(&self.pins);
+        apps.sync_persistent(true);
+        Some(Box::new(AppsDrawer {
+            apps,
+            daemons: None,
+        }))
+    }
+}
+
+struct AppsDrawer {
+    apps: WorkspaceDrawer,
+    daemons: Option<crate::daemons::DaemonsDrawer>,
+}
+
+impl AppsDrawer {
+    fn body(bounds: Rect) -> Rect {
+        Rect::new(
+            bounds.x,
+            bounds.y + TABS,
+            bounds.width,
+            (bounds.height - TABS).max(0.),
+        )
+    }
+
+    fn tab(bounds: Rect, i: usize) -> Rect {
+        let width = ((bounds.width - 30.) / 2.).max(1.);
+        Rect::new(
+            bounds.x + 12. + i as f32 * (width + 6.),
+            bounds.y + 8.,
+            width,
+            29.,
+        )
+    }
+
+    fn switch(&mut self, daemons: bool) {
+        if daemons && self.daemons.is_none() {
+            // Stop window preview work while the service view owns the drawer.
+            self.apps.previews = None;
+            self.daemons = Some(crate::daemons::DaemonsDrawer::open());
+        } else if !daemons && self.daemons.take().is_some() {
+            self.apps.previews = PreviewSession::start();
+            self.apps.sync();
+        }
+    }
+}
+
+impl PopupContent for AppsDrawer {
+    fn desired_size(&self, _: &ThemeContext) -> Size {
+        Size::new(440., 588.)
+    }
+    fn presentation_scale(&self) -> f32 {
+        1.
+    }
+    fn view_key(&self) -> Option<&str> {
+        Some(if self.daemons.is_some() {
+            DAEMONS_VIEW
+        } else {
+            APPS_GROUP
+        })
+    }
+    fn select_view(&mut self, view: &str) -> bool {
+        match view {
+            DAEMONS_VIEW => self.switch(true),
+            APPS_GROUP => self.switch(false),
+            _ => return false,
+        }
+        true
+    }
+    fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+        let colors = &theme.colors.drawer;
+        draw::fill_rect(
+            canvas,
+            Rect::new(bounds.x, bounds.y, bounds.width, TABS),
+            colors.background,
+        );
+        for (i, label) in ["Apps", "Daemons"].into_iter().enumerate() {
+            let selected = (i == 1) == self.daemons.is_some();
+            let tab = Self::tab(bounds, i);
+            draw::fill_rounded_rect(
+                canvas,
+                tab,
+                if selected {
+                    colors.selection
+                } else {
+                    colors.surface
+                },
+                6.,
+            );
+            draw::draw_text_centered(
+                canvas,
+                label,
+                tab,
+                &theme.fonts.family,
+                22.,
+                if selected {
+                    colors.accent
+                } else {
+                    colors.foreground
+                },
+            );
+        }
+        match &self.daemons {
+            Some(drawer) => drawer.render(canvas, theme, Self::body(bounds)),
+            None => self.apps.render(canvas, theme, Self::body(bounds)),
+        }
+    }
+    fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
+        if let InputEvent::KeyPress {
+            key: 0xff09,
+            modifiers,
+        } = *event
+            && modifiers & keymod::CTRL != 0
+        {
+            self.switch(self.daemons.is_none());
+            return PopupEventResult::Handled;
+        }
+        if let InputEvent::MouseRelease {
+            x,
+            y,
+            button: MouseButton::Left,
+        } = *event
+            && let Some(i) = (0..2).find(|&i| Self::tab(bounds, i).contains(Point::new(x, y)))
+        {
+            self.switch(i == 1);
+            return PopupEventResult::Handled;
+        }
+        match &mut self.daemons {
+            Some(drawer) => drawer.handle_event(event, Self::body(bounds)),
+            None => self.apps.handle_event(event, Self::body(bounds)),
+        }
+    }
+    fn update(&mut self) -> bool {
+        match &mut self.daemons {
+            Some(drawer) => drawer.update(),
+            None => self.apps.update(),
+        }
+    }
+    fn pointer_left(&mut self) -> bool {
+        match &mut self.daemons {
+            Some(drawer) => drawer.pointer_left(),
+            None => self.apps.pointer_left(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct PersistentApp {
+    class: String,
+    name: String,
+    tray: Option<crate::status_tray::Item>,
 }
 
 struct App {
@@ -156,6 +328,8 @@ struct App {
 enum Entry {
     Header(i32),
     Window(usize),
+    PersistentHeader,
+    Persistent(usize),
 }
 
 struct WorkspaceDrawer {
@@ -170,6 +344,9 @@ struct WorkspaceDrawer {
     reveal_selection: bool,
     previews: Option<PreviewSession>,
     preview_revision: u64,
+    pins: Vec<String>,
+    persistent: Vec<PersistentApp>,
+    tray_snapshot: Vec<crate::status_tray::Item>,
 }
 
 impl WorkspaceDrawer {
@@ -194,6 +371,9 @@ impl WorkspaceDrawer {
             reveal_selection: true,
             previews: PreviewSession::start(),
             preview_revision: 0,
+            pins: Vec::new(),
+            persistent: Vec::new(),
+            tray_snapshot: Vec::new(),
         };
         me.sync();
         if me.selected.is_none() {
@@ -215,6 +395,7 @@ impl WorkspaceDrawer {
         let mut next: Vec<_> = self.snapshot.windows.iter().collect();
         next.sort_by_key(|w| {
             (
+                w.workspace_id != 10,
                 w.workspace_id != self.snapshot.active_workspace,
                 w.workspace_id,
                 &w.address,
@@ -228,6 +409,16 @@ impl WorkspaceDrawer {
                 .filter(|w| !previous.contains(&w.address))
                 .map(|w| w.address.clone()),
         );
+        let zero: HashSet<_> = self
+            .snapshot
+            .windows
+            .iter()
+            .filter(|w| w.workspace_id == 10)
+            .map(|w| w.address.as_str())
+            .collect();
+        // A window that appeared or moved to zero joins its front block while
+        // respecting the existing relative switcher order of the other rows.
+        self.order.sort_by_key(|a| !zero.contains(a.as_str()));
         if self
             .selected
             .as_ref()
@@ -254,6 +445,67 @@ impl WorkspaceDrawer {
             .all(|word| haystack.contains(&word.to_lowercase()))
     }
 
+    fn sync_persistent(&mut self, windows_changed: bool) -> bool {
+        let tray = crate::status_tray::snapshot();
+        if !windows_changed && tray == self.tray_snapshot {
+            return false;
+        }
+        let mut items: Vec<_> = self
+            .pins
+            .iter()
+            .map(|class| PersistentApp {
+                class: class.clone(),
+                name: icon_utils::window_app_name(class)
+                    .unwrap_or(class)
+                    .to_owned(),
+                tray: None,
+            })
+            .collect();
+        for item in &tray {
+            let class = if !item.id.is_empty() {
+                &item.id
+            } else {
+                &item.comm
+            };
+            if let Some(pin) = items
+                .iter_mut()
+                .find(|known| !known.class.is_empty() && known.class.eq_ignore_ascii_case(class))
+            {
+                if pin.tray.is_none() {
+                    pin.tray = Some(item.clone());
+                }
+            } else {
+                let name = if item.title.is_empty() {
+                    class
+                } else {
+                    &item.title
+                };
+                if !name.is_empty() {
+                    items.push(PersistentApp {
+                        class: class.to_owned(),
+                        name: clean_line(name, 100),
+                        tray: Some(item.clone()),
+                    });
+                }
+            }
+        }
+        items.retain(|item| {
+            !self.snapshot.windows.iter().any(|window| {
+                (!item.class.is_empty() && window.class.eq_ignore_ascii_case(&item.class))
+                    || window.class.eq_ignore_ascii_case(&item.name)
+                    || item.tray.as_ref().is_some_and(|tray| {
+                        !tray.comm.is_empty() && window.class.eq_ignore_ascii_case(&tray.comm)
+                    })
+            })
+        });
+        let changed = self.persistent != items;
+        if changed {
+            self.persistent = items;
+        }
+        self.tray_snapshot = tray;
+        changed
+    }
+
     fn entries(&self) -> Vec<Entry> {
         let mut grouped = BTreeMap::new();
         let windows: HashMap<&str, (usize, &WindowInfo)> = self
@@ -270,6 +522,7 @@ impl WorkspaceDrawer {
             if self.matches(w) {
                 grouped
                     .entry((
+                        w.workspace_id != 10,
                         w.workspace_id != self.snapshot.active_workspace,
                         w.workspace_id,
                     ))
@@ -277,12 +530,29 @@ impl WorkspaceDrawer {
                     .push(i);
             }
         }
-        grouped
+        let mut entries: Vec<_> = grouped
             .into_iter()
-            .flat_map(|((_, id), indices)| {
+            .flat_map(|((_, _, id), indices)| {
                 std::iter::once(Entry::Header(id)).chain(indices.into_iter().map(Entry::Window))
             })
-            .collect()
+            .collect();
+        let persistent: Vec<_> = self
+            .persistent
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let name = format!("{} {}", item.name, item.class).to_lowercase();
+                self.query
+                    .split_whitespace()
+                    .all(|word| name.contains(&word.to_lowercase()))
+                    .then_some(Entry::Persistent(i))
+            })
+            .collect();
+        if !persistent.is_empty() {
+            entries.push(Entry::PersistentHeader);
+            entries.extend(persistent);
+        }
+        entries
     }
 
     fn tab(&mut self, reverse: bool, visual: bool) {
@@ -290,8 +560,8 @@ impl WorkspaceDrawer {
             self.entries()
                 .into_iter()
                 .filter_map(|entry| match entry {
-                    Entry::Header(_) => None,
                     Entry::Window(i) => Some(self.snapshot.windows[i].address.as_str()),
+                    _ => None,
                 })
                 .collect()
         } else {
@@ -419,7 +689,8 @@ impl WorkspaceDrawer {
 
 fn entry_height(entry: &Entry, row: f32) -> f32 {
     match entry {
-        Entry::Header(_) => GROUP,
+        Entry::Header(_) | Entry::PersistentHeader => GROUP,
+        Entry::Persistent(_) => ROW,
         Entry::Window(_) => row,
     }
 }
@@ -442,34 +713,35 @@ impl PopupContent for WorkspaceDrawer {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        draw::fill_rect(canvas, bounds, BG);
-        let font = &theme.fonts.family;
-        draw::draw_text(
+        draw::fill_rect(
             canvas,
-            "Workspaces",
-            Rect::new(bounds.x + 16., bounds.y + 8., bounds.width - 32., 36.),
-            font,
-            22.,
-            TEXT,
+            bounds,
+            crate::render_utils::dim_color(theme.colors.drawer.background, 235. / 255.),
         );
+        let font = &theme.fonts.family;
         let search = Rect::new(
             bounds.x + MARGIN,
-            bounds.y + 53.,
+            bounds.y + 8.,
             bounds.width - 2. * MARGIN,
             35.,
         );
-        draw::fill_rounded_rect(canvas, search, CARD, 5.);
+        draw::fill_rounded_rect(
+            canvas,
+            search,
+            crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.),
+            5.,
+        );
         draw::stroke_rounded_rect(
             canvas,
             search.inset(0.5, 0.5, 0.5, 0.5),
-            [65, 114, 148, 255],
+            theme.colors.drawer.separator,
             5.,
             1.,
         );
         let (query, ink) = if self.query.is_empty() {
-            ("Filter running apps…", MUTED)
+            ("Filter running apps…", theme.colors.drawer.muted)
         } else {
-            (self.query.as_str(), TEXT)
+            (self.query.as_str(), theme.colors.drawer.foreground)
         };
         draw::draw_text_ellipsis(
             canvas,
@@ -485,7 +757,7 @@ impl PopupContent for WorkspaceDrawer {
                 self.positions(bounds, &entries)
                     .filter_map(|(row, _)| match row {
                         Entry::Window(i) => Some(self.snapshot.windows[*i].address.clone()),
-                        Entry::Header(_) => None,
+                        _ => None,
                     })
                     .collect()
             } else {
@@ -504,7 +776,7 @@ impl PopupContent for WorkspaceDrawer {
                 Rect::new(search.x + 4., bounds.y + TOP, search.width, ROW),
                 font,
                 14.,
-                MUTED,
+                theme.colors.drawer.muted,
             );
             return;
         }
@@ -512,9 +784,9 @@ impl PopupContent for WorkspaceDrawer {
             match entry {
                 Entry::Header(id) => {
                     let color = if *id == self.snapshot.active_workspace {
-                        CYAN
+                        theme.colors.drawer.accent
                     } else {
-                        MUTED
+                        theme.colors.drawer.muted
                     };
                     draw::draw_text_ellipsis(
                         canvas,
@@ -525,17 +797,46 @@ impl PopupContent for WorkspaceDrawer {
                         color,
                     );
                 }
+                Entry::PersistentHeader => {
+                    draw::draw_text(
+                        canvas,
+                        "Persistent apps",
+                        r,
+                        font,
+                        13.,
+                        theme.colors.drawer.accent,
+                    );
+                }
+                Entry::Persistent(i) => {
+                    let app = &self.persistent[*i];
+                    draw::fill_rounded_rect(
+                        canvas,
+                        r.inset(2., 0., 2., 0.),
+                        theme.colors.drawer.surface,
+                        5.,
+                    );
+                    draw::draw_text_ellipsis(
+                        canvas,
+                        &app.name,
+                        r.inset(0., 10., 0., 10.),
+                        font,
+                        14.,
+                        theme.colors.drawer.foreground,
+                    );
+                }
                 Entry::Window(i) => {
                     let w = &self.snapshot.windows[*i];
                     let meta = &self.apps[&w.class];
-                    let bg = if self.selected.as_deref() == Some(&w.address)
-                        || self.hover.as_deref() == Some(&w.address)
-                    {
-                        HIGHLIGHT
+                    let bg = if self.selected.as_deref() == Some(&w.address) {
+                        theme.colors.drawer.selection
                     } else {
-                        CARD
+                        crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.)
                     };
-                    draw::fill_rounded_rect(canvas, r.inset(2., 0., 2., 0.), bg, 5.);
+                    let card = r.inset(2., 0., 2., 0.);
+                    draw::fill_rounded_rect(canvas, card, bg, 5.);
+                    if self.hover.as_deref() == Some(&w.address) {
+                        draw::paint_hover(canvas, card, theme, 5.);
+                    }
                     let icon = Rect::new(r.x + 9., r.center().y - 15., 30., 30.);
                     let is_preview = r.height == PREVIEW_ROW;
                     if is_preview {
@@ -545,7 +846,15 @@ impl PopupContent for WorkspaceDrawer {
                             PREVIEW_WIDTH,
                             r.height - 12.,
                         );
-                        draw::fill_rounded_rect(canvas, tile, BG, 4.);
+                        draw::fill_rounded_rect(
+                            canvas,
+                            tile,
+                            crate::render_utils::dim_color(
+                                theme.colors.drawer.background,
+                                235. / 255.,
+                            ),
+                            4.,
+                        );
                         if let Some(img) = self.previews.as_ref().and_then(|p| p.get(&w.address)) {
                             let scale = (tile.width / img.width() as f32)
                                 .min(tile.height / img.height() as f32);
@@ -563,7 +872,14 @@ impl PopupContent for WorkspaceDrawer {
                                 1.,
                             );
                         } else {
-                            draw::draw_text_centered(canvas, "No preview", tile, font, 11., MUTED);
+                            draw::draw_text_centered(
+                                canvas,
+                                "No preview",
+                                tile,
+                                font,
+                                11.,
+                                theme.colors.drawer.muted,
+                            );
                         }
                     }
                     if let Some(img) = &meta.icon {
@@ -583,7 +899,11 @@ impl PopupContent for WorkspaceDrawer {
                             1.,
                         );
                     } else {
-                        draw::draw_menu_icon(canvas, icon.inset(3., 3., 3., 3.), MUTED);
+                        draw::draw_menu_icon(
+                            canvas,
+                            icon.inset(3., 3., 3., 3.),
+                            theme.colors.drawer.muted,
+                        );
                     }
                     let label = Rect::new(
                         r.x + 48.,
@@ -592,11 +912,25 @@ impl PopupContent for WorkspaceDrawer {
                         20.,
                     );
                     let detail = Rect::new(label.x, label.y + 20., label.width, 19.);
-                    draw::draw_text_ellipsis(canvas, &meta.name, label, font, 15., TEXT);
+                    draw::draw_text_ellipsis(
+                        canvas,
+                        &meta.name,
+                        label,
+                        font,
+                        15.,
+                        theme.colors.drawer.foreground,
+                    );
                     if !w.title.trim().is_empty()
                         && !w.title.trim().eq_ignore_ascii_case(&meta.name)
                     {
-                        draw::draw_text_ellipsis(canvas, &w.title, detail, font, 12., MUTED);
+                        draw::draw_text_ellipsis(
+                            canvas,
+                            &w.title,
+                            detail,
+                            font,
+                            12.,
+                            theme.colors.drawer.muted,
+                        );
                     }
                 }
             }
@@ -612,10 +946,11 @@ impl PopupContent for WorkspaceDrawer {
         let new_revision = self.previews.as_ref().map_or(0, PreviewSession::revision);
         let changed = std::mem::replace(&mut self.preview_revision, new_revision) != new_revision;
         if self.snapshot == next {
-            return changed;
+            return self.sync_persistent(false) || changed;
         }
         self.snapshot = next;
         self.sync();
+        self.sync_persistent(true);
         self.hover = None;
         if self.selected.is_none() {
             self.tab(false, true);
@@ -684,6 +1019,19 @@ impl PopupContent for WorkspaceDrawer {
                 y,
                 button: MouseButton::Left,
             } => {
+                let point = Point::new(x, y);
+                if let Some(item) =
+                    self.positions(bounds, &self.entries())
+                        .find_map(|(entry, row)| match entry {
+                            Entry::Persistent(i) if row.contains(point) => {
+                                self.persistent[*i].tray.as_ref()
+                            }
+                            _ => None,
+                        })
+                {
+                    crate::status_tray::activate(item);
+                    return PopupEventResult::Handled;
+                }
                 if let Some(a) = self.hit(bounds, Point::new(x, y)) {
                     return self.commit(&a);
                 }
@@ -762,6 +1110,32 @@ mod tests {
     }
 
     #[test]
+    fn zero_stays_first_when_a_window_arrives_after_other_workspaces() {
+        let mut panel = drawer(vec![
+            win("aa", "firefox", "One", 1),
+            win("bb", "kate", "Two", 2),
+        ]);
+        panel
+            .shared
+            .lock()
+            .unwrap()
+            .windows
+            .push(win("cc", "konsole", "Zero", 10));
+        panel.update();
+        let headers: Vec<_> = panel
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Header(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, [10, 1, 2]);
+        assert_eq!(panel.order, ["cc", "aa", "bb"]);
+        assert_eq!(panel.selected.as_deref(), Some("aa"));
+    }
+
+    #[test]
     fn cycle_is_stable_across_authoritative_focus_and_row_updates() {
         let mut panel = drawer(vec![
             win("aa", "firefox", "One", 1),
@@ -836,7 +1210,11 @@ mod tests {
             win("cc", "gimp", "C", 3),
         ]);
         let bounds = Rect::new(0., 0., 412., 200.);
-        assert!(panel.hit(bounds, Point::new(50., 153.)).is_some());
+        assert!(
+            panel
+                .hit(bounds, Point::new(50., TOP + GROUP + ROW / 2.))
+                .is_some()
+        );
         assert!(
             !panel
                 .positions(bounds, &panel.entries())
@@ -851,4 +1229,15 @@ mod tests {
                 .any(|(e, _)| matches!(e, Entry::Window(2)))
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn drawer_workspace_zero_preserves_custom_names() {
+    let mut snapshot = Snapshot::default();
+    assert_eq!(snapshot.name(10), "Workspace 0");
+    snapshot.names.insert(10, "10".into());
+    assert_eq!(snapshot.name(10), "Workspace 0");
+    snapshot.names.insert(10, "Recording".into());
+    assert_eq!(snapshot.name(10), "Workspace Recording");
 }

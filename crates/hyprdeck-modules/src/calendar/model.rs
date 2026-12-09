@@ -1,4 +1,5 @@
 //! Calendar arithmetic and observances shared by the popup renderer and input.
+use super::holiday_icons::HolidayIcon;
 use chrono::{Datelike as _, Days, Months, NaiveDate, Weekday};
 
 pub(super) const MIN_YEAR: i32 = 1;
@@ -334,6 +335,7 @@ impl Period {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct FederalHoliday {
     pub name: &'static str,
+    pub icon: HolidayIcon,
     pub actual: NaiveDate,
     pub observed: NaiveDate,
 }
@@ -366,7 +368,11 @@ fn memorial_day(year: i32) -> Option<NaiveDate> {
     end.checked_sub_days(Days::new(end.weekday().num_days_from_monday().into()))
 }
 
-fn holiday_date(name: &'static str, actual: Option<NaiveDate>) -> Option<FederalHoliday> {
+fn holiday_date(
+    name: &'static str,
+    icon: HolidayIcon,
+    actual: Option<NaiveDate>,
+) -> Option<FederalHoliday> {
     let actual = actual?;
     let observed = match actual.weekday() {
         Weekday::Sat => actual.pred_opt().unwrap_or(actual),
@@ -375,6 +381,7 @@ fn holiday_date(name: &'static str, actual: Option<NaiveDate>) -> Option<Federal
     };
     Some(FederalHoliday {
         name,
+        icon,
         actual,
         observed,
     })
@@ -385,24 +392,47 @@ fn federal_holidays(year: i32) -> Vec<FederalHoliday> {
     // Day is locality-specific; dates aren't a reconstruction of historical law.
     // https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/
     [
-        ("New Year's Day", fixed(year, 1, 1)),
-        ("Birthday of Martin Luther King, Jr.", monday(year, 1, 3)),
-        ("Washington's Birthday", monday(year, 2, 3)),
-        ("Memorial Day", memorial_day(year)),
-        ("Juneteenth National Independence Day", fixed(year, 6, 19)),
-        ("Independence Day", fixed(year, 7, 4)),
-        ("Labor Day", monday(year, 9, 1)),
-        ("Columbus Day", monday(year, 10, 2)),
-        ("Veterans Day", fixed(year, 11, 11)),
-        ("Thanksgiving Day", thanksgiving(year)),
-        ("Christmas Day", fixed(year, 12, 25)),
+        ("New Year's Day", HolidayIcon::Firework, fixed(year, 1, 1)),
+        (
+            "Birthday of Martin Luther King, Jr.",
+            HolidayIcon::Podium,
+            monday(year, 1, 3),
+        ),
+        (
+            "Washington's Birthday",
+            HolidayIcon::Capitol,
+            monday(year, 2, 3),
+        ),
+        ("Memorial Day", HolidayIcon::Wreath, memorial_day(year)),
+        (
+            "Juneteenth National Independence Day",
+            HolidayIcon::BrokenChain,
+            fixed(year, 6, 19),
+        ),
+        ("Independence Day", HolidayIcon::Flag, fixed(year, 7, 4)),
+        ("Labor Day", HolidayIcon::Hammer, monday(year, 9, 1)),
+        ("Columbus Day", HolidayIcon::Ship, monday(year, 10, 2)),
+        ("Veterans Day", HolidayIcon::Medal, fixed(year, 11, 11)),
+        ("Thanksgiving Day", HolidayIcon::Turkey, thanksgiving(year)),
+        ("Christmas Day", HolidayIcon::Pine, fixed(year, 12, 25)),
         // If next January 1 is a Saturday, OPM observes it on December 31 here.
-        ("New Year's Day", fixed(year + 1, 1, 1)),
+        (
+            "New Year's Day",
+            HolidayIcon::Firework,
+            fixed(year + 1, 1, 1),
+        ),
     ]
     .into_iter()
-    .filter_map(|(name, date)| holiday_date(name, date))
+    .filter_map(|(name, icon, date)| holiday_date(name, icon, date))
     .filter(|holiday| holiday.actual.year() == year || holiday.observed.year() == year)
     .collect()
+}
+
+pub(super) fn civil_observance(date: NaiveDate) -> Option<(&'static str, HolidayIcon)> {
+    match (date.month(), date.day()) {
+        (3, 17) => Some(("St. Patrick's Day", HolidayIcon::Clover)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +441,24 @@ mod tests {
 
     fn d(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn each_national_holiday_has_a_distinct_mark_and_observed_dates_share_it() {
+        let holidays = federal_holidays(2026);
+        assert_eq!(holidays.len(), 11);
+        let icons: std::collections::HashSet<_> = holidays.iter().map(|h| h.icon as u8).collect();
+        assert_eq!(icons.len(), 11);
+        let displayed_icon = |date: NaiveDate| {
+            federal_holidays(date.year())
+                .into_iter()
+                .find(|holiday| holiday.is_on(date))
+                .map(|holiday| holiday.icon)
+        };
+        assert_eq!(displayed_icon(d(2026, 12, 25)), Some(HolidayIcon::Pine));
+        assert_eq!(displayed_icon(d(2027, 12, 24)), Some(HolidayIcon::Pine));
+        assert_eq!(displayed_icon(d(2027, 12, 31)), Some(HolidayIcon::Firework));
+        assert_eq!(displayed_icon(d(2028, 1, 1)), Some(HolidayIcon::Firework));
     }
 
     #[test]

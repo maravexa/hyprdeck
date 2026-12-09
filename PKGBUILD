@@ -1,6 +1,6 @@
 # Maintainer: Mara Vexa <me@maravexa.com>
 pkgname=hyprdeck
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="A Wayland-native panel, taskbar, and dock for Hyprland"
 arch=('x86_64')

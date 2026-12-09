@@ -41,7 +41,7 @@ impl Default for ClockConfig {
 /// Runtime state for the clock module.
 pub struct ClockModule {
     config: ClockConfig,
-    foreground_override: Option<[u8; 4]>,
+    grouped: bool,
     /// Formatted time string cached from the last update tick.
     cached_text: String,
     /// Stable representative string used for width estimation in `desired_size`.
@@ -53,7 +53,7 @@ impl ClockModule {
         let width_sample = make_width_sample(&config.format);
         ClockModule {
             config,
-            foreground_override: None,
+            grouped: false,
             cached_text: String::new(),
             width_sample,
         }
@@ -61,7 +61,7 @@ impl ClockModule {
 
     pub(crate) fn new_time_details(config: ClockConfig) -> Self {
         let mut clock = Self::new(config);
-        clock.foreground_override = Some([106, 222, 250, 255]);
+        clock.grouped = true;
         clock
     }
 }
@@ -76,6 +76,23 @@ fn make_width_sample(fmt: &str) -> String {
     }
 }
 
+impl ClockModule {
+    fn panel_font<'a>(&self, theme: &'a ThemeContext, available_height: f32) -> (&'a str, f32) {
+        if self.grouped {
+            render_utils::top_bar_readout_font(theme)
+        } else {
+            (
+                theme
+                    .fonts
+                    .bold_family
+                    .as_deref()
+                    .unwrap_or(&theme.fonts.family),
+                render_utils::effective_font_size(available_height, theme.fonts.size),
+            )
+        }
+    }
+}
+
 impl PanelModule for ClockModule {
     fn id(&self) -> &str {
         "clock"
@@ -87,17 +104,12 @@ impl PanelModule for ClockModule {
         } else {
             &self.width_sample
         };
-        let h = theme.fonts.size + theme.padding.top + theme.padding.bottom;
-        let font_size = if self.foreground_override.is_some() {
-            render_utils::top_bar_readout_size(theme)
+        let h = if self.grouped {
+            theme.icon_slot_size
         } else {
-            render_utils::effective_font_size(h, theme.fonts.size)
+            theme.fonts.size + theme.padding.top + theme.padding.bottom
         };
-        let font = theme
-            .fonts
-            .bold_family
-            .as_deref()
-            .unwrap_or(&theme.fonts.family);
+        let (font, font_size) = self.panel_font(theme, h);
         let w = render_utils::measure_text_line(sample, font, font_size).ceil()
             + theme.padding.left
             + theme.padding.right;
@@ -115,23 +127,18 @@ impl PanelModule for ClockModule {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        let font_size = if self.foreground_override.is_some() {
-            render_utils::top_bar_readout_size(theme)
-        } else {
-            render_utils::effective_font_size(bounds.height, theme.fonts.size)
-        };
-        let font = theme
-            .fonts
-            .bold_family
-            .as_deref()
-            .unwrap_or(&theme.fonts.family);
+        let (font, font_size) = self.panel_font(theme, bounds.height);
         render_utils::draw_text_centered(
             canvas,
             &self.cached_text,
             bounds,
             font,
             font_size,
-            self.foreground_override.unwrap_or(theme.colors.foreground),
+            if self.grouped {
+                theme.colors.drawer.accent
+            } else {
+                theme.colors.foreground
+            },
         );
     }
 
@@ -146,10 +153,7 @@ impl PanelModule for ClockModule {
 
     fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
         tracing::debug!("{} popup_content called", self.id());
-        Some(Box::new(ClockPopup::new(
-            self.foreground_override,
-            &self.config.format,
-        )))
+        Some(Box::new(ClockPopup::new(self.grouped, &self.config.format)))
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -186,18 +190,18 @@ pub struct ClockPopup {
     now: DateTime<Local>,
     group: Option<std::sync::Arc<crate::time_details::GroupObserver>>,
     observer_time: Option<(DateTime<FixedOffset>, String)>,
-    dial_accent: Option<[u8; 4]>,
+    grouped: bool,
     format: String,
 }
 
 impl ClockPopup {
-    fn new(dial_accent: Option<[u8; 4]>, format: &str) -> Self {
+    fn new(grouped: bool, format: &str) -> Self {
         Self {
             now: Local::now(),
             group: crate::time_details::drawer_observer(),
             observer_time: None,
-            dial_accent,
-            format: if dial_accent.is_some() && format != "%H:%M" {
+            grouped,
+            format: if grouped && format != "%H:%M" {
                 format.into()
             } else {
                 "%H:%M:%S".into()
@@ -217,7 +221,7 @@ impl ClockPopup {
         if write!(&mut digits, "{}", self.shown_time().format(&self.format)).is_err() {
             digits = self.shown_time().format("%H:%M:%S").to_string();
         }
-        if self.dial_accent.is_some() {
+        if self.grouped {
             space_time_colons(&digits)
         } else {
             digits
@@ -258,6 +262,7 @@ fn hands(time: impl Timelike) -> [f32; 3] {
 }
 
 fn draw_dial(
+    theme: &ThemeContext,
     canvas: &mut Pixmap,
     center: Point,
     radius: f32,
@@ -266,7 +271,12 @@ fn draw_dial(
 ) {
     use render_utils::{dim_color, draw_line, fill_circle};
     fill_circle(canvas, center, radius, dim_color(accent, 0.7));
-    fill_circle(canvas, center, (radius - 1.1).max(0.), [16, 29, 48, 255]);
+    fill_circle(
+        canvas,
+        center,
+        (radius - 1.1).max(0.),
+        theme.colors.drawer.background,
+    );
 
     for mark in 0..60 {
         let (inner, color, width) = match mark {
@@ -285,7 +295,7 @@ fn draw_dial(
     }
     let [hour, minute, second] = hands(time);
     for (angle, length, width, color) in [
-        (hour, 0.49, 3.2, [231, 240, 255, 255]),
+        (hour, 0.49, 3.2, theme.colors.drawer.foreground),
         (minute, 0.69, 2.3, accent),
         (second, 0.79, 1., dim_color(accent, 0.75)),
     ] {
@@ -302,14 +312,7 @@ fn draw_dial(
 
 impl PopupContent for ClockPopup {
     fn desired_size(&self, _theme: &ThemeContext) -> Size {
-        Size::new(
-            240.,
-            if self.dial_accent.is_some() {
-                144.
-            } else {
-                80.
-            },
-        )
+        Size::new(240., if self.grouped { 144. } else { 80. })
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
@@ -324,20 +327,42 @@ impl PopupContent for ClockPopup {
         } else {
             self.now.format("%Z (UTC%:z)").to_string()
         };
-        let accent = self.dial_accent.unwrap_or(theme.colors.foreground);
+        let accent = if self.grouped {
+            theme.colors.drawer.accent
+        } else {
+            theme.colors.foreground
+        };
         let mut text = bounds;
-        let grouped = self.dial_accent.is_some();
+        let grouped = self.grouped;
+        use crate::time_details::{ClockFocus, draw_focus};
+        let focus = match self
+            .group
+            .as_ref()
+            .map(|g| g.focus.clock)
+            .unwrap_or_default()
+        {
+            ClockFocus::None => String::new(),
+            ClockFocus::Timezone => timezone.clone(),
+            ClockFocus::Utc => self
+                .group
+                .as_ref()
+                .and_then(|g| chrono::DateTime::from_timestamp(g.utc(), 0))
+                .unwrap_or_else(chrono::Utc::now)
+                .format("%H:%M UTC")
+                .to_string(),
+        };
         if grouped {
             // The heading occupies the left column, not a separate card row.
             // Start the dial at the top of the child, inside the card's inset.
             let right_width = bounds.width * 0.41;
-            let radius = ((right_width - 16.) / 2.).min((bounds.height - 4.) / 2.);
+            let top = if focus.is_empty() { 1. } else { 26. };
+            let radius = ((right_width - 16.) / 2.).min((bounds.height - top - 3.) / 2.);
             if radius >= 12. {
                 let center = Point::new(
                     bounds.x + bounds.width - right_width / 2.,
-                    bounds.y + 1. + radius,
+                    bounds.y + top + radius,
                 );
-                draw_dial(canvas, center, radius, accent, self.shown_time());
+                draw_dial(theme, canvas, center, radius, accent, self.shown_time());
                 text.width -= right_width;
             }
             render_utils::draw_text(
@@ -347,6 +372,13 @@ impl PopupContent for ClockPopup {
                 &theme.fonts.family,
                 14.,
                 accent,
+            );
+            draw_focus(
+                canvas,
+                theme,
+                Rect::new(bounds.x + 67., bounds.y, (bounds.width - 73.).max(0.), 26.),
+                &focus,
+                theme.colors.drawer.muted,
             );
         }
         let text_mid = bounds.y + bounds.height / 2. + if grouped { 10. } else { 0. };
@@ -418,6 +450,7 @@ mod tests {
         use hyprdeck_core::ResolvedModuleStyles;
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 230],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],
@@ -448,18 +481,18 @@ mod tests {
     #[test]
     fn grouped_readout_spaces_colons_and_preserves_configured_12_hour_time() {
         let now = Local.with_ymd_and_hms(2026, 12, 8, 21, 30, 15).unwrap();
-        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%I:%M %p");
+        let mut popup = ClockPopup::new(true, "%I:%M %p");
         popup.now = now;
         assert_eq!(popup.digits(), "09\u{2006}:\u{2006}30 PM");
-        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "%H:%M");
+        let mut popup = ClockPopup::new(true, "%H:%M");
         popup.now = now;
         assert_eq!(popup.digits(), "21\u{2006}:\u{2006}30\u{2006}:\u{2006}15");
 
-        let mut popup = ClockPopup::new(Some([106, 222, 250, 255]), "Local: %H : %M");
+        let mut popup = ClockPopup::new(true, "Local: %H : %M");
         popup.now = now;
         assert_eq!(popup.digits(), "Local: 21\u{2006}:\u{2006}30");
 
-        let mut popup = ClockPopup::new(None, "%I:%M %p");
+        let mut popup = ClockPopup::new(false, "%I:%M %p");
         popup.now = now;
         assert_eq!(popup.digits(), "21:30:15");
     }
@@ -472,7 +505,7 @@ mod tests {
         let bounds = Rect::new(0., 0., 376., 144.);
         let now = Local.with_ymd_and_hms(2026, 12, 8, 21, 30, 15).unwrap();
         for format in ["%H:%M", "%I:%M %p", "Local: %H:%M"] {
-            let mut clock = ClockPopup::new(Some([106, 222, 250, 255]), format);
+            let mut clock = ClockPopup::new(true, format);
             clock.now = now;
             let mut popup = PopupState::new();
             // Clock is painted directly by the 1x sidebar, without the

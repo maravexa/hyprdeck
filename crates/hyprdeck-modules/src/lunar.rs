@@ -965,6 +965,7 @@ pub(crate) mod tests {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 230],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],

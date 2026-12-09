@@ -10,8 +10,8 @@ use hyprdeck_core::{
 };
 
 use crate::notification_card::{
-    self as card_ui, BODY_SIZE, COMPACT_HEIGHT as CARD_HEIGHT, CYAN, CardContent, ExpandedText,
-    MUTED, TEXT, TITLE_SIZE,
+    self as card_ui, BODY_SIZE, COMPACT_HEIGHT as CARD_HEIGHT, CardContent, CardOverlay,
+    ExpandedText, TITLE_SIZE, wrap,
 };
 use crate::quick_controls::status_glyph;
 use crate::render_utils as draw;
@@ -20,14 +20,14 @@ pub const ID: &str = "notification_history";
 const HEADER: f32 = 52.0;
 const CARD_GAP: f32 = 8.0;
 const MARGIN: f32 = 12.0;
+const DISMISS_HIT_WIDTH: f32 = 40.;
+const DISMISS_MARK_RADIUS: f32 = 6.;
 const DISMISS_INK: [u8; 4] = [255, 164, 169, 255];
 const DISMISS_BUTTON: [u8; 4] = [120, 36, 52, 255];
 const CLEAR_PREVIEW_BORDER: [u8; 4] = [246, 92, 104, 255];
 const PULSE_SECONDS: f32 = 1.65;
 const PULSE_FRAME_SECONDS: f32 = 1. / 24.;
 const PULSE_DURATION: f32 = 5.;
-const BADGE_INK: [u8; 4] = [114, 238, 255, 255];
-const BADGE_BG: [u8; 4] = [10, 27, 48, 255];
 
 fn preview_border(seconds: f32) -> [u8; 4] {
     let mut color = CLEAR_PREVIEW_BORDER;
@@ -35,40 +35,62 @@ fn preview_border(seconds: f32) -> [u8; 4] {
     color[3] = (155. + wave * 100.).round() as u8;
     color
 }
-const OPEN_BUTTON: [u8; 4] = [41, 58, 87, 255];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum StatusInk {
+    #[default]
+    Empty,
+    Standard,
+    Agent,
+}
+
+impl StatusInk {
+    fn from_card(card: &HistoryCard) -> Self {
+        if card.agent_reload {
+            Self::Agent
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn color(self, theme: &ThemeContext) -> [u8; 4] {
+        match self {
+            Self::Empty => [255; 4],
+            Self::Standard => theme.colors.drawer.accent,
+            Self::Agent => hyprdeck_core::handoff_visual::ORANGE,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct NotificationWidget {
     history: NotificationHistory,
-    count: usize,
+    inks: [StatusInk; 2],
+    history_revision: Option<u64>,
 }
 
 impl NotificationWidget {
-    fn refresh_count(&mut self) -> bool {
-        let count = self.history.snapshot().1.len();
-        std::mem::replace(&mut self.count, count) != count
-    }
-
-    fn paint_badge(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        if self.count == 0 || bounds.width < 9. || bounds.height < 10. {
-            return;
+    fn refresh_ink(&mut self) -> bool {
+        // snapshot shares the existing Arc rather than copying cards. Most
+        // ticks skip scanning entirely; every new revision can reorder colors.
+        let (revision, cards) = self.history.snapshot();
+        if self.history_revision == Some(revision) {
+            return false;
         }
-        let label = self.count.to_string();
-        let font = &theme.fonts.family;
-        let size = (bounds.height * 0.29).clamp(7., 9.);
-        let height = size + 4.;
-        let width = (draw::measure_text_line_bold(&label, font, size).ceil() + 6.)
-            .max(height)
-            .min(bounds.width - 2.);
-        let badge = Rect::new(
-            bounds.x + bounds.width - width - 1.,
-            bounds.y + 1.,
-            width,
-            height,
-        );
-        draw::fill_rounded_rect(canvas, badge, BADGE_BG, 4.);
-        draw::stroke_rounded_rect(canvas, badge, BADGE_INK, 4., 1.);
-        draw::draw_text_centered_bold(canvas, &label, badge, font, size, BADGE_INK);
+        self.history_revision = Some(revision);
+        // History is receipt-ordered (including same-ID replacements), not
+        // timestamp-sorted; multiple receipts can share the same second.
+        let ink = cards.first().map_or([StatusInk::Empty; 2], |card| {
+            let latest = StatusInk::from_card(card);
+            let other = cards
+                .iter()
+                .skip(1)
+                .map(StatusInk::from_card)
+                .find(|&ink| ink != latest)
+                .unwrap_or(latest);
+            [latest, other]
+        });
+        std::mem::replace(&mut self.inks, ink) != ink
     }
 }
 
@@ -81,17 +103,20 @@ impl PanelModule for NotificationWidget {
     }
     fn connect_notification_history(&mut self, history: &NotificationHistory) {
         self.history = history.clone();
-        self.refresh_count();
+        self.history_revision = None;
+        self.refresh_ink();
     }
     fn update(&mut self, _: &UpdateContext<'_>) -> bool {
-        self.refresh_count()
+        self.refresh_ink()
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let (glyph, stroke) = status_glyph(bounds, theme);
         let gap = (glyph.width * 0.18).round().max(1.);
         let left = (glyph.center().x - (stroke * 2. + gap) / 2.).round();
-        let ink = [255; 4];
-        for x in [left, left + stroke + gap] {
+        for (x, ink) in [left, left + stroke + gap]
+            .into_iter()
+            .zip(self.inks.map(|ink| ink.color(theme)))
+        {
             draw::fill_rect(
                 canvas,
                 Rect::new(x, glyph.y, stroke, (glyph.height * 0.66).floor().max(1.)),
@@ -103,7 +128,6 @@ impl PanelModule for NotificationWidget {
                 ink,
             );
         }
-        self.paint_badge(canvas, theme, bounds);
     }
     fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
         EventResult::Ignored
@@ -126,6 +150,8 @@ impl PanelModule for NotificationWidget {
             offset: 0.,
             expanded: None,
             clear_hover: false,
+            hovered_card: None,
+            hovered_corner: false,
             pulse_elapsed: 0.,
             pulse_frame: 0.,
             layout: RefCell::new(ExpandedLayout::default()),
@@ -162,48 +188,17 @@ struct Drawer {
     offset: f32,
     expanded: Option<u64>,
     clear_hover: bool,
+    hovered_card: Option<u64>,
+    hovered_corner: bool,
     pulse_elapsed: f32,
     pulse_frame: f32,
     icons: RefCell<CachedIcons>,
     layout: RefCell<ExpandedLayout>,
 }
 
-fn wrap(text: &str, width: f32, font: &str, size: f32) -> Vec<String> {
-    let mut result = Vec::new();
-    let fits = |s: &str| draw::measure_text_line(s, font, size) <= width;
-    for paragraph in text.split_terminator('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            if !line.is_empty() {
-                let candidate = format!("{line} {word}");
-                if fits(&candidate) {
-                    line = candidate;
-                    continue;
-                }
-                result.push(std::mem::take(&mut line));
-            }
-            if fits(word) {
-                line.push_str(word);
-            } else {
-                for c in word.chars() {
-                    let last = line.len();
-                    line.push(c);
-                    if last != 0 && !fits(&line) {
-                        line.truncate(last);
-                        result.push(std::mem::take(&mut line));
-                        line.push(c);
-                    }
-                }
-            }
-        }
-        result.push(line);
-    }
-    result
-}
-
 impl Drawer {
     fn clear_button(bounds: Rect) -> Rect {
-        Rect::new(bounds.width - 46., 8., 36., 36.)
+        Rect::new((bounds.width - 114.).max(0.), 7., 104., 38.)
     }
     fn card_width(bounds: Rect) -> f32 {
         (bounds.width - 2. * MARGIN - 5.).max(1.)
@@ -237,9 +232,91 @@ impl Drawer {
             (r, c)
         })
     }
+    fn close_hit(card: Rect, bounds: Rect) -> Option<Rect> {
+        let y = card.y.max(0.);
+        let bottom = (card.y + card.height).min(Self::visible_height(bounds));
+        (bottom > y).then(|| {
+            Rect::new(
+                card.x + card.width - DISMISS_HIT_WIDTH,
+                y,
+                DISMISS_HIT_WIDTH + 5.,
+                bottom - y,
+            )
+        })
+    }
+
+    fn dismiss_at(&self, bounds: Rect, point: Point) -> Option<u64> {
+        self.rows(bounds).find_map(|(card, item)| {
+            Self::close_hit(card, bounds)
+                .is_some_and(|r| r.contains(point))
+                .then_some(item.key)
+        })
+    }
+
+    fn retarget_hover(&mut self, bounds: Rect, pointer: Point) -> bool {
+        let clear = !self.cards.is_empty() && Self::clear_button(bounds).contains(pointer);
+        let (card, corner) =
+            if !clear && pointer.y >= HEADER && pointer.y < bounds.height && bounds.width >= 150. {
+                let point = Point::new(pointer.x, pointer.y - HEADER);
+                if let Some(key) = self.dismiss_at(bounds, point) {
+                    (Some(key), true)
+                } else {
+                    (
+                        self.rows(bounds)
+                            .find(|(r, _)| r.contains(point))
+                            .map(|(_, c)| c.key),
+                        false,
+                    )
+                }
+            } else {
+                (None, false)
+            };
+        let card_changed = std::mem::replace(&mut self.hovered_card, card) != card;
+        let corner_changed = std::mem::replace(&mut self.hovered_corner, corner) != corner;
+        let clear_changed = std::mem::replace(&mut self.clear_hover, clear) != clear;
+        if clear_changed {
+            self.pulse_elapsed = 0.;
+            self.pulse_frame = 0.;
+        }
+        card_changed || corner_changed || clear_changed
+    }
+
+    fn draw_close_strip(canvas: &mut Pixmap, hit: Rect, hot: bool) {
+        let strip = Rect::new(
+            hit.x + 4.,
+            hit.y + 2.,
+            hit.width - 7.,
+            (hit.height - 4.).max(0.),
+        );
+        draw::fill_rounded_rect(
+            canvas,
+            strip,
+            if hot {
+                [168, 39, 56, 230]
+            } else {
+                [120, 36, 52, 168]
+            },
+            5.,
+        );
+        if strip.height < 2. * DISMISS_MARK_RADIUS + 4. {
+            return;
+        }
+        let center = strip.center();
+        let d = DISMISS_MARK_RADIUS;
+        for direction in [-1., 1.] {
+            draw::draw_line(
+                canvas,
+                Point::new(center.x - d, center.y - direction * d),
+                Point::new(center.x + d, center.y + direction * d),
+                [255, 238, 241, 255],
+                2.,
+            );
+        }
+    }
+
     fn buttons(r: Rect) -> (Rect, Rect) {
         let x = card_ui::text_left(r);
-        let width = ((card_ui::text_width(r.width) - 8.) / 2.).clamp(0., 124.);
+        let width = ((card_ui::drawer_text_width(r.width) - 8.) / 2.).clamp(0., 124.);
         let y = r.y + r.height - 39.;
         (
             Rect::new(x, y, width, 30.),
@@ -248,7 +325,7 @@ impl Drawer {
     }
     fn refresh_layout(&self, bounds: Rect, font: &str) {
         let mut layout = self.layout.borrow_mut();
-        let width = card_ui::text_width(Self::card_width(bounds));
+        let width = card_ui::drawer_text_width(Self::card_width(bounds));
         if layout.key == self.expanded
             && layout.width == width
             && layout.font == font
@@ -290,7 +367,17 @@ impl Drawer {
             r,
             icon.as_ref(),
             expanded.then(|| layout.text()),
-            self.clear_hover.then(|| preview_border(self.pulse_elapsed)),
+            if self.clear_hover {
+                Some(CardOverlay::DismissPreview(preview_border(
+                    self.pulse_elapsed,
+                )))
+            } else {
+                Some(if self.hovered_card == Some(card.key) {
+                    CardOverlay::Hover
+                } else {
+                    CardOverlay::IdleDrawer
+                })
+            },
         );
         if expanded {
             let font = &theme.fonts.family;
@@ -301,9 +388,9 @@ impl Drawer {
                 canvas,
                 open,
                 if enabled {
-                    OPEN_BUTTON
+                    theme.colors.drawer.selection
                 } else {
-                    [40, 47, 63, 255]
+                    theme.colors.drawer.surface
                 },
                 5.,
             );
@@ -314,7 +401,11 @@ impl Drawer {
                 open,
                 font,
                 13.,
-                if enabled { CYAN } else { [132, 147, 166, 255] },
+                if enabled {
+                    theme.colors.drawer.accent
+                } else {
+                    theme.colors.drawer.muted
+                },
             );
         }
     }
@@ -329,9 +420,15 @@ impl PopupContent for Drawer {
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         canvas.fill(tiny_skia::Color::TRANSPARENT);
-        draw::fill_rounded_rect(canvas, bounds, [11, 21, 43, 235], 0.);
+        draw::fill_rounded_rect(
+            canvas,
+            bounds,
+            crate::render_utils::dim_color(theme.colors.drawer.background, 235. / 255.),
+            0.,
+        );
         let font = &theme.fonts.family;
-        let title_width = (bounds.width - 90.).clamp(1., 188.);
+        let clear = Self::clear_button(bounds);
+        let title_width = (clear.x - 69.).clamp(1., 188.);
         let title = "Notifications";
         draw::draw_text_ellipsis(
             canvas,
@@ -339,7 +436,7 @@ impl PopupContent for Drawer {
             Rect::new(16., 8., title_width, 36.),
             font,
             22.,
-            TEXT,
+            theme.colors.drawer.foreground,
         );
         let count_x = 16. + draw::measure_text_line(title, font, 22.).min(title_width) + 14.;
         draw::draw_text(
@@ -348,30 +445,28 @@ impl PopupContent for Drawer {
             Rect::new(count_x, 8., 52., 36.),
             font,
             22.,
-            CYAN,
+            theme.colors.drawer.accent,
         );
-        let clear = Self::clear_button(bounds);
-        if self.clear_hover && !self.cards.is_empty() {
-            draw::fill_rounded_rect(canvas, clear, DISMISS_BUTTON, 6.);
-            if bounds.width >= 330. {
-                draw::draw_text_centered(
-                    canvas,
-                    "Clear all",
-                    Rect::new(clear.x - 80., clear.y, 76., clear.height),
-                    font,
-                    13.,
-                    DISMISS_INK,
-                );
-            }
+        if !self.cards.is_empty() {
+            draw::fill_rounded_rect(
+                canvas,
+                clear,
+                if self.clear_hover {
+                    DISMISS_BUTTON
+                } else {
+                    theme.colors.drawer.surface
+                },
+                6.,
+            );
         }
         draw::draw_text_centered(
             canvas,
-            "×",
+            "×  Clear All",
             clear,
             font,
-            23.,
+            14.,
             if self.cards.is_empty() {
-                MUTED
+                theme.colors.drawer.muted
             } else {
                 DISMISS_INK
             },
@@ -393,13 +488,21 @@ impl PopupContent for Drawer {
                 Rect::new(0., 20., bounds.width, 28.),
                 font,
                 16.,
-                MUTED,
+                theme.colors.drawer.muted,
             );
         }
         for (r, card) in self.rows(bounds) {
             if r.y < Self::visible_height(bounds) && r.y + r.height > 0. {
                 self.render_card(&mut list, theme, r, card);
             }
+        }
+        // Paint the mark inside the hovered card's existing hit strip.
+        if !self.clear_hover
+            && let Some(key) = self.hovered_card
+            && let Some((r, _)) = self.rows(bounds).find(|(_, card)| card.key == key)
+            && let Some(hit) = Self::close_hit(r, bounds)
+        {
+            Self::draw_close_strip(&mut list, hit, self.hovered_corner);
         }
         let max = self.max_offset(bounds);
         if max > 0. {
@@ -413,7 +516,7 @@ impl PopupContent for Drawer {
                     3.,
                     thumb,
                 ),
-                [87, 143, 172, 210],
+                crate::render_utils::dim_color(theme.colors.drawer.separator, 210. / 255.),
                 1.5,
             );
         }
@@ -447,6 +550,14 @@ impl PopupContent for Drawer {
                     return PopupEventResult::Ignored;
                 }
                 let point = Point::new(x, y - HEADER);
+                if !self.clear_hover
+                    && let Some(key) = self.dismiss_at(bounds, point)
+                {
+                    self.history.dismiss(key);
+                    self.update();
+                    self.retarget_hover(bounds, Point::new(x, y));
+                    return PopupEventResult::Handled;
+                }
                 let Some((r, key)) = self
                     .rows(bounds)
                     .find(|(r, _)| r.contains(point))
@@ -460,6 +571,7 @@ impl PopupContent for Drawer {
                         self.history.dismiss(key);
                         self.expanded = None;
                         self.update();
+                        self.retarget_hover(bounds, Point::new(x, y));
                         return PopupEventResult::Handled;
                     }
                     if open.contains(point) {
@@ -486,17 +598,15 @@ impl PopupContent for Drawer {
                 PopupEventResult::Handled
             }
             InputEvent::MouseMove { x, y } => {
-                let hovered =
-                    !self.cards.is_empty() && Self::clear_button(bounds).contains(Point::new(x, y));
-                if std::mem::replace(&mut self.clear_hover, hovered) != hovered {
-                    self.pulse_elapsed = 0.;
-                    self.pulse_frame = 0.;
+                if self.retarget_hover(bounds, Point::new(x, y)) {
                     PopupEventResult::Handled
                 } else {
                     PopupEventResult::Ignored
                 }
             }
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
+                self.hovered_card = None;
+                self.hovered_corner = false;
                 self.offset = (self.offset + dy.signum() * 48.).clamp(0., self.max_offset(bounds));
                 PopupEventResult::Handled
             }
@@ -514,6 +624,8 @@ impl PopupContent for Drawer {
                     0xff52 => -48.,
                     _ => 48.,
                 };
+                self.hovered_card = None;
+                self.hovered_corner = false;
                 self.offset = (self.offset + step).clamp(0., self.max_offset(bounds));
                 PopupEventResult::Handled
             }
@@ -543,6 +655,8 @@ impl PopupContent for Drawer {
 
     fn pointer_left(&mut self) -> bool {
         std::mem::take(&mut self.clear_hover)
+            | std::mem::take(&mut self.hovered_corner)
+            | self.hovered_card.take().is_some()
     }
 
     fn update(&mut self) -> bool {
@@ -554,6 +668,10 @@ impl PopupContent for Drawer {
         self.cards = cards;
         if self.cards.is_empty() {
             self.clear_hover = false;
+        }
+        if !self.cards.iter().any(|c| Some(c.key) == self.hovered_card) {
+            self.hovered_card = None;
+            self.hovered_corner = false;
         }
         if !self.cards.iter().any(|c| Some(c.key) == self.expanded) {
             self.expanded = None;
@@ -587,6 +705,8 @@ mod tests {
             offset: 0.,
             expanded: None,
             clear_hover: false,
+            hovered_card: None,
+            hovered_corner: false,
             pulse_elapsed: 0.,
             pulse_frame: 0.,
             icons: RefCell::default(),
@@ -606,12 +726,13 @@ mod tests {
     }
 
     #[test]
-    fn status_glyphs_share_height_and_count_badge_never_blinks() {
+    fn status_glyphs_share_height_and_show_history_colors_without_a_badge() {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
 
         let mut widget = NotificationWidget::default();
         let theme = ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [0; 4],
                 foreground: [238, 238, 236, 255],
                 accent: [255, 0, 0, 255],
@@ -688,44 +809,68 @@ mod tests {
         let cube_rows = ink_rows(&cube, 15);
         assert_eq!(mark_rows.first(), cube_rows.first());
         assert_eq!(mark_rows.last(), cube_rows.last());
-        let fixed = widget.desired_size(&theme);
-        assert!(!widget.is_animating());
-        assert!(!widget.refresh_count());
-        let baseline = drawer("fixture").history.snapshot().1[0].clone();
-        widget.history = NotificationHistory::restore(
-            (1..=256)
-                .map(|key| HistoryCard {
-                    key,
-                    ..baseline.clone()
-                })
-                .collect(),
-        );
-        assert!(widget.refresh_count());
-        assert_eq!(widget.count, 256);
-        assert_eq!(widget.desired_size(&theme).width, fixed.width);
-        let many = raster(&widget);
-        assert!(!widget.tick_animation(1.));
-        assert_eq!(many.data(), raster(&widget).data());
-        assert!(
-            many.pixels()
-                .iter()
-                .any(|px| px.blue() > px.red() && px.green() > 100)
-        );
-        for x in [left, right] {
+        use hyprdeck_core::notification::{NotificationCenter, NotificationRequest};
+        let mut center = NotificationCenter::with_history(widget.history.clone());
+        let now = std::time::Instant::now();
+        let config = Default::default();
+        let ordinary = |center: &mut NotificationCenter, summary: &str| {
+            center.notify(
+                NotificationRequest {
+                    id: 31,
+                    app_name: "Notification QA".into(),
+                    app_icon: String::new(),
+                    desktop_entry: String::new(),
+                    open_target: None,
+                    summary: summary.into(),
+                    body: String::new(),
+                    actions: vec![],
+                    expire_timeout_ms: 0,
+                },
+                &config,
+                now,
+            )
+        };
+        let state = |widget: &NotificationWidget, left_ink, right_ink| {
+            let im = raster(widget);
+            assert_eq!(ink_rows(&im, left), mark_rows);
+            assert_eq!(ink_rows(&im, right), mark_rows);
+            assert!(ink_rows(&im, left + stroke as u32).is_empty());
             assert_eq!(
-                color_at(&many, x, dot_y),
-                [255; 4],
-                "badge leaves both dots intact"
+                im.pixels().iter().map(|p| p.alpha()).collect::<Vec<_>>(),
+                empty.pixels().iter().map(|p| p.alpha()).collect::<Vec<_>>(),
+                "history never adds a badge or alters the glyph shape"
             );
-        }
-
-        assert_eq!(widget.history.dismiss_many(2..=256), 255);
-        assert!(widget.refresh_count());
-        assert_eq!(widget.count, 1);
-        assert_ne!(many.data(), raster(&widget).data());
-        assert!(widget.history.dismiss(1));
-        assert!(widget.refresh_count());
-        assert_eq!(empty.data(), raster(&widget).data());
+            for y in [outer, dot_y] {
+                assert_eq!(color_at(&im, left, y), left_ink);
+                assert_eq!(color_at(&im, right, y), right_ink);
+            }
+        };
+        let cyan = theme.colors.drawer.accent;
+        let orange = hyprdeck_core::handoff_visual::ORANGE;
+        assert!(!widget.is_animating());
+        ordinary(&mut center, "Standard");
+        assert!(widget.refresh_ink());
+        state(&widget, cyan, cyan);
+        center.notify_agent_reload(["Local reload".into()], now);
+        let (_, history) = widget.history.snapshot();
+        assert_eq!(history.len(), 2);
+        assert!(widget.refresh_ink());
+        state(&widget, orange, cyan);
+        ordinary(&mut center, "Replacement");
+        assert_eq!(widget.history.snapshot().1.len(), 2);
+        assert!(
+            widget.refresh_ink(),
+            "same-count replacement changes newest color"
+        );
+        state(&widget, cyan, orange);
+        assert!(!widget.refresh_ink());
+        let (_, history) = widget.history.snapshot();
+        assert!(widget.history.dismiss(history[0].key));
+        assert!(widget.refresh_ink());
+        state(&widget, orange, orange);
+        assert!(widget.history.dismiss(history[1].key));
+        assert!(widget.refresh_ink());
+        state(&widget, [255; 4], [255; 4]);
     }
 
     #[test]
@@ -766,6 +911,34 @@ mod tests {
         ));
         assert!(d.cards.is_empty());
         assert!(d.history.snapshot().1.is_empty());
+    }
+
+    #[test]
+    fn broad_dismiss_retargets_after_reflow_without_pointer_motion() {
+        let mut d = drawer("Fixture");
+        let mut cards = (*d.cards).clone();
+        for key in [2, 3] {
+            let mut card = cards[0].clone();
+            card.key = key;
+            cards.push(card);
+        }
+        d.history = NotificationHistory::restore(cards);
+        (d.revision, d.cards) = d.history.snapshot();
+        let bounds = Rect::new(0., 0., 412., 400.);
+        let row = d.rows(bounds).next().unwrap().0;
+        let x = row.x + row.width - 20.;
+        let y = HEADER + row.y + row.height - 6.;
+        assert!(d.retarget_hover(bounds, Point::new(x, y)));
+        for key in 1..=3 {
+            assert_eq!(d.hovered_card, Some(key));
+            assert!(d.hovered_corner);
+            assert!(matches!(
+                click(&mut d, bounds, x, y),
+                PopupEventResult::Handled
+            ));
+        }
+        assert!(d.cards.is_empty());
+        assert_eq!(d.hovered_card, None);
     }
 
     #[test]

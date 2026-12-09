@@ -398,15 +398,18 @@ impl PanelModule for WindowListModule {
             let wl_style = &theme.module_styles.window_list;
             let bg = if is_focused {
                 wl_style.active_background
-            } else if is_hovered {
-                // Derive hover from inactive by tripling its alpha.
-                let c = wl_style.inactive_background;
-                let a = ((c[3] as u16 * 3).min(255)) as u8;
-                [c[0], c[1], c[2], a]
             } else {
                 wl_style.inactive_background
             };
             render_utils::fill_rounded_rect(canvas, btn_rect, bg, theme.border_radius);
+            if is_hovered {
+                hyprdeck_core::render::paint_hover(
+                    canvas,
+                    btn_rect,
+                    wl_style.active_background,
+                    5.,
+                );
+            }
 
             let content = button_content(
                 btn_rect,
@@ -453,6 +456,13 @@ impl PanelModule for WindowListModule {
         }
     }
 
+    fn paints_own_hover(&self) -> bool {
+        true
+    }
+    fn pointer_left(&mut self) -> bool {
+        self.hovered.take().is_some()
+    }
+
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> EventResult {
         let btn_w = self.button_width(bounds.width);
 
@@ -463,7 +473,7 @@ impl PanelModule for WindowListModule {
                     self.hovered = new_hover;
                     return EventResult::Handled;
                 }
-                EventResult::Handled
+                EventResult::Ignored
             }
             InputEvent::MousePress { x, button, .. } => {
                 let Some(idx) = self.button_at_x(*x, bounds, btn_w) else {
@@ -693,6 +703,7 @@ mod tests {
         styles.window_list.inactive_background = [0; 4];
         let theme = ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [0; 4],
                 foreground: [255; 4],
                 accent: [255; 4],
@@ -803,6 +814,7 @@ mod tests {
         styles.window_list.inactive_foreground = [238, 238, 236, 255];
         let theme = ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [46, 52, 54, 255],
                 foreground: [238, 238, 236, 255],
                 accent: [114, 159, 207, 255],

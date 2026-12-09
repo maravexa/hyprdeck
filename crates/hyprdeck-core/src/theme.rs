@@ -147,6 +147,9 @@ pub struct DockConfig {
 /// All fields are optional so themes can partially override a base style.
 #[derive(Debug, Default, Deserialize)]
 pub struct StyleDefinition {
+    /// Native popup colors resolved by the theme loader.
+    #[serde(skip)]
+    pub drawer: Option<crate::panel::DrawerColors>,
     /// Panel background colour as `#rrggbb` or `#rrggbbaa`.
     pub background_color: Option<String>,
     /// Primary text colour.

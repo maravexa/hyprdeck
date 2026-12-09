@@ -1,3 +1,4 @@
+use hyprdeck_core::popup::SidebarSide;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -250,7 +251,7 @@ fn uses_left_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
     // layouts keep their configured external launcher action.
     matches!(
         popup.active_module.as_deref(),
-        Some(RUN_MODULE | WORKSPACE_DRAWER)
+        Some(RUN_MODULE | WORKSPACE_DRAWER | "daemon_bar" | hyprdeck_modules::daemons::ID)
     )
 }
 
@@ -259,7 +260,11 @@ fn uses_sidebar(popup: &hyprdeck_core::popup::PopupState) -> bool {
         || popup.active_group.as_deref() == Some(hyprdeck_modules::time_details::ID)
         || matches!(
             popup.active_module.as_deref(),
-            Some(hyprdeck_modules::notification_drawer::ID | hyprdeck_modules::quick_controls::ID)
+            Some(
+                hyprdeck_modules::notification_drawer::ID
+                    | hyprdeck_modules::quick_controls::ID
+                    | hyprdeck_modules::widget_tray::ID
+            )
         )
 }
 
@@ -278,7 +283,7 @@ impl AppState {
         state: &hyprdeck_core::HyprState,
         qh: &QueueHandle<AppState>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let config = hyprdeck_core::Config::load(config_path)?;
+        let config = resolve_config_theme(hyprdeck_core::Config::load_or_default(config_path)?);
         let theme = hyprdeck_themes::load_theme(&config.theme)?;
         info!(theme = %theme.name, "refreshing existing HyprDeck instance");
 
@@ -326,12 +331,21 @@ impl AppState {
         let available = state
             .monitors
             .iter()
-            .filter(|monitor| {
-                monitor.width > 0
-                    && monitor.height > 0
-                    && self.wl_outputs.contains_key(&monitor.name)
+            .filter(|monitor| monitor.width > 0 && monitor.height > 0)
+            .filter_map(|monitor| {
+                let output = self.wl_outputs.get(&monitor.name)?;
+                // Layer-shell sizes and pointer coordinates use compositor logical units.
+                let size = self
+                    .output_state
+                    .info(output)
+                    .and_then(|info| info.logical_size)
+                    .filter(|&(width, height)| width > 0 && height > 0);
+                let (width, height) = match size {
+                    Some((width, height)) => (width as u32, height as u32),
+                    None => (monitor.width, monitor.height),
+                };
+                Some((monitor.name.clone(), width, height))
             })
-            .map(|monitor| (monitor.name.clone(), monitor.width, monitor.height))
             .collect::<Vec<_>>();
         for (name, width, height) in available {
             let needs_rebuild = self
@@ -569,7 +583,7 @@ impl AppState {
         qh: &QueueHandle<AppState>,
     ) {
         // ── Read desired size from popup content ──────────────────────────────
-        let (width, height, edge, panel_w, panel_h, output_w, output_h, sidebar, left) = {
+        let (width, height, edge, panel_w, panel_h, output_w, output_h, sidebar, left, preview) = {
             let Some(output) = self.app.outputs.get(output_name) else {
                 return;
             };
@@ -623,6 +637,7 @@ impl AppState {
                 output.height,
                 sidebar,
                 sidebar && uses_left_sidebar(&panel.popup),
+                panel.popup.is_hover_preview,
             )
         };
 
@@ -632,6 +647,47 @@ impl AppState {
             .as_ref()
             .and_then(|out| self.output_state.info(out))
             .map_or(1, |info| info.scale_factor.max(1));
+
+        let side = sidebar.then_some(if left {
+            SidebarSide::Left
+        } else {
+            SidebarSide::Right
+        });
+        {
+            let panel = &mut self.app.outputs.get_mut(output_name).unwrap().panels[panel_idx];
+            if side.is_some()
+                && panel.popup.sidebar_side == side
+                && let Some(layer) = &panel.popup.layer_surface
+                && !preview
+            {
+                let popup_x = if left {
+                    0.
+                } else {
+                    output_w.saturating_sub(width) as f32
+                };
+                layer.set_size(width, height);
+                layer.set_margin(panel_h as i32, 0, 0, 0);
+                layer.set_keyboard_interactivity(if left {
+                    KeyboardInteractivity::Exclusive
+                } else {
+                    KeyboardInteractivity::OnDemand
+                });
+                layer.commit();
+                panel.popup.resize_logical(width, height);
+                let bounds = panel
+                    .popup_trigger_bounds(module_bounds)
+                    .into_iter()
+                    .map(|r| Rect::new(r.x - popup_x, r.y - panel_h as f32, r.width, r.height))
+                    .collect();
+                panel.popup.set_trigger_bounds(bounds);
+                debug!(
+                    "Reused sidebar surface for module '{}' on '{}'",
+                    module_id, output_name
+                );
+                return;
+            }
+            panel.popup.detach_surface();
+        }
 
         // ── Create the wl_surface and layer surface ───────────────────────────
         let surface = self.compositor_state.create_surface(qh);
@@ -653,9 +709,27 @@ impl AppState {
         layer.set_exclusive_zone(-1);
 
         // OnDemand keyboard focus so popups can take key input (e.g. Esc to close).
-        layer.set_keyboard_interactivity(if left {
+        if preview {
+            if let Ok(empty) = Region::new(&self.compositor_state) {
+                layer.wl_surface().set_input_region(Some(empty.wl_region()));
+            } else {
+                self.close_all_popups();
+                return;
+            }
+        }
+        layer.set_keyboard_interactivity(if preview {
+            KeyboardInteractivity::None
+        } else if left
+            && (module_id != "daemon_bar"
+                || self.app.outputs[output_name].panels[panel_idx]
+                    .popup
+                    .view_key()
+                    .is_some())
+        {
             KeyboardInteractivity::Exclusive
         } else {
+            // The daemon drawer isn't a search field. Let focus dispatches
+            // reach another workspace without waiting for an exclusive grab.
             KeyboardInteractivity::OnDemand
         });
 
@@ -686,7 +760,7 @@ impl AppState {
                     module_center_x, popup_left, margin_top, margin_left
                 );
                 layer.set_margin(margin_top, 0, 0, margin_left);
-                (popup_left as f32, panel_h as f32)
+                (popup_left, panel_h as f32)
             }
             Edge::Bottom => {
                 layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT);
@@ -701,7 +775,7 @@ impl AppState {
                     popup_left, margin_bottom, margin_left
                 );
                 layer.set_margin(0, 0, margin_bottom, margin_left);
-                (popup_left as f32, -(height as f32))
+                (popup_left, -(height as f32))
             }
             Edge::Left => {
                 layer.set_anchor(Anchor::LEFT | Anchor::TOP);
@@ -716,7 +790,7 @@ impl AppState {
                     popup_top, margin_top, margin_left
                 );
                 layer.set_margin(margin_top, 0, 0, margin_left);
-                (panel_w as f32, popup_top as f32)
+                (panel_w as f32, popup_top)
             }
             Edge::Right => {
                 layer.set_anchor(Anchor::RIGHT | Anchor::TOP);
@@ -731,7 +805,7 @@ impl AppState {
                     popup_top, margin_top, margin_right
                 );
                 layer.set_margin(margin_top, margin_right, 0, 0);
-                (-(width as f32), popup_top as f32)
+                (-(width as f32), popup_top)
             }
         };
 
@@ -758,6 +832,7 @@ impl AppState {
         output.panels[panel_idx].popup.set_buffer_scale(scale);
         output.panels[panel_idx].attach_popup_surface(layer, pool, width, height);
         let panel = &mut output.panels[panel_idx];
+        panel.popup.sidebar_side = side;
         let bounds = panel
             .popup_trigger_bounds(module_bounds)
             .into_iter()
@@ -919,6 +994,10 @@ impl AppState {
             return;
         }
         let is_run = matches!(command, DrawerCommand::ToggleRun);
+        let is_daemons = matches!(command, DrawerCommand::ToggleDaemons);
+        if is_daemons {
+            self.workspace_gesture = None;
+        }
         if is_run && self.workspace_gesture.is_some() {
             self.commit_workspace_switch();
             return;
@@ -935,9 +1014,22 @@ impl AppState {
         let id = if is_run { RUN_MODULE } else { WORKSPACE_DRAWER };
         let find = |name: &str, output: &hyprdeck_core::OutputState| {
             output.panels.iter().enumerate().find_map(|(index, panel)| {
-                (panel.edge == Edge::Top
-                    && panel.modules.iter().any(|m| m.id() == id && m.has_popup()))
-                .then(|| (name.to_owned(), index))
+                if panel.edge != Edge::Top {
+                    return None;
+                }
+                let has = |target| {
+                    panel
+                        .modules
+                        .iter()
+                        .any(|m| m.id() == target && m.has_popup())
+                };
+                if has(id) {
+                    Some((name.to_owned(), index, id))
+                } else if is_daemons && has(hyprdeck_modules::daemons::ID) {
+                    Some((name.to_owned(), index, hyprdeck_modules::daemons::ID))
+                } else {
+                    None
+                }
             })
         };
         let target = self
@@ -945,12 +1037,16 @@ impl AppState {
             .clone()
             .filter(|(name, index)| {
                 !is_run
+                    && !is_daemons
                     && self.app.outputs.get(name).is_some_and(|out| {
                         out.panels.get(*index).is_some_and(|p| {
                             p.popup.active_module.as_deref() == Some(WORKSPACE_DRAWER)
+                                || p.popup.active_group.as_deref()
+                                    == Some(hyprdeck_modules::workspace_drawer::APPS_GROUP)
                         })
                     })
             })
+            .map(|(name, index)| (name, index, WORKSPACE_DRAWER))
             .or_else(|| {
                 self.app
                     .outputs
@@ -963,14 +1059,26 @@ impl AppState {
                     .iter()
                     .find_map(|(name, out)| find(name, out))
             });
-        let Some((name, idx)) = target else { return };
+        let Some((name, idx, id)) = target else {
+            return;
+        };
         let panel = &mut self.app.outputs.get_mut(&name).unwrap().panels[idx];
-        let is_open = panel.popup.active_module.as_deref() == Some(id);
-        if is_run && is_open {
+        let apps = panel.popup.active_group.as_deref()
+            == Some(hyprdeck_modules::workspace_drawer::APPS_GROUP);
+        let is_open =
+            panel.popup.active_module.as_deref() == Some(id) || (id == WORKSPACE_DRAWER && apps);
+        let view = if is_daemons {
+            hyprdeck_modules::workspace_drawer::DAEMONS_VIEW
+        } else {
+            hyprdeck_modules::workspace_drawer::APPS_GROUP
+        };
+        if is_open && (is_run || (is_daemons && (!apps || panel.popup.view_key() == Some(view)))) {
             self.close_all_popups();
             return;
         }
-        if !is_open {
+        if is_open && apps && id == WORKSPACE_DRAWER {
+            panel.popup.select_view(view);
+        } else if !is_open {
             let Some(bounds) = panel.last_layout.as_ref().and_then(|layout| {
                 layout
                     .module_bounds
@@ -980,16 +1088,18 @@ impl AppState {
             }) else {
                 return;
             };
-            let Some(content) = panel
-                .modules
-                .iter()
-                .find(|m| m.id() == id)
-                .and_then(|m| m.popup_content())
-            else {
+            let Some(module) = panel.modules.iter().find(|m| m.id() == id) else {
                 return;
             };
-            panel.popup.close();
-            panel.popup.open(id.to_owned(), content);
+            let Some(content) = module.grouped_popup_content(&panel.modules) else {
+                return;
+            };
+            let group = module.popup_group().map(str::to_owned);
+            panel.popup.replace_content(id.to_owned(), content);
+            panel.popup.active_group = group;
+            if id == WORKSPACE_DRAWER {
+                panel.popup.select_view(view);
+            }
             panel.dirty = true;
             self.handle_input_result(
                 InputResult::OpenPopup {
@@ -1001,7 +1111,7 @@ impl AppState {
                 qh,
             );
         }
-        if !is_run {
+        if !is_run && !is_daemons {
             self.workspace_gesture = Some((name.clone(), idx));
             self.dispatch_popup_event(
                 &name,
@@ -1029,7 +1139,11 @@ impl AppState {
             .outputs
             .get(&name)
             .and_then(|out| out.panels.get(idx))
-            .is_some_and(|panel| panel.popup.active_module.as_deref() == Some(WORKSPACE_DRAWER));
+            .is_some_and(|panel| {
+                panel.popup.active_module.as_deref() == Some(WORKSPACE_DRAWER)
+                    || panel.popup.active_group.as_deref()
+                        == Some(hyprdeck_modules::workspace_drawer::APPS_GROUP)
+            });
         if open {
             self.dispatch_popup_event(
                 &name,
@@ -1053,6 +1167,27 @@ impl AppState {
                     panel.popup.close();
                 }
             }
+        }
+    }
+
+    fn tick_hover_preview(&mut self, qh: &QueueHandle<AppState>) {
+        if self
+            .app
+            .outputs
+            .values()
+            .any(|out| out.panels.iter().any(|p| p.popup.active_module.is_some()))
+        {
+            return;
+        }
+        let now = Instant::now();
+        let result = self.app.outputs.iter_mut().find_map(|(output, out)| {
+            out.panels.iter_mut().enumerate().find_map(|(i, p)| {
+                p.open_hover_preview(now)
+                    .map(|result| (output.clone(), i, result))
+            })
+        });
+        if let Some((output, i, result)) = result {
+            self.handle_input_result(result, &output, i, qh);
         }
     }
 
@@ -1547,6 +1682,31 @@ impl PointerHandler for AppState {
 
                 PointerEventKind::Press { button, .. } => {
                     let id = event.surface.id();
+                    if let Some(surface) = self
+                        .notification_surfaces
+                        .values()
+                        .find(|surface| surface.layer_surface.wl_surface().id() == id)
+                    {
+                        if *button == BTN_LEFT
+                            && !surface.notification.is_agent_reload()
+                            && let (Some(connection), Some(target)) = (
+                                self.notification_dbus.clone(),
+                                surface.notification.open_target.as_ref().and_then(|toast| {
+                                    self.notification_history.toast_open_target(toast)
+                                }),
+                            )
+                        {
+                            let socket = self.hypr_socket.clone();
+                            tokio::spawn(async move {
+                                if !notifications::open_notification(&connection, &socket, target)
+                                    .await
+                                {
+                                    debug!("toast no longer had an available Open target");
+                                }
+                            });
+                        }
+                        continue;
+                    }
                     if self
                         .drawer_dismissals
                         .values()
@@ -1576,11 +1736,11 @@ impl PointerHandler for AppState {
                         .as_ref()
                         .is_some_and(|o| o.stop_surface(&id))
                     {
-                        if *button == BTN_LEFT {
-                            if handoff_overlay::HandoffOverlay::stop_x(event.position.0) {
-                                self.stop_visible_handoff();
-                                info!("Window handoff stopped by local pointer");
-                            }
+                        if *button == BTN_LEFT
+                            && handoff_overlay::HandoffOverlay::stop_x(event.position.0)
+                        {
+                            self.stop_visible_handoff();
+                            info!("Window handoff stopped by local pointer");
                         }
                         continue;
                     }
@@ -1621,9 +1781,11 @@ impl PointerHandler for AppState {
                                 // focused drawer with coordinates outside its
                                 // surface. Recover the bar press if this is its
                                 // own top bar; otherwise this is a dismissal.
-                                let bar_x =
-                                    x + panel.surface_width.saturating_sub(panel.popup.width)
-                                        as f32;
+                                let bar_x = if uses_left_sidebar(&panel.popup) {
+                                    x
+                                } else {
+                                    x + panel.surface_width.saturating_sub(panel.popup.width) as f32
+                                };
                                 let bar_y = y + panel.surface_height as f32;
                                 let bar = Rect::new(
                                     0.,
@@ -2084,12 +2246,21 @@ delegate_registry!(AppState);
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ExportPalette {
+    VexaMidnight,
+}
+
 #[derive(Parser)]
 #[command(name = "hyprdeck", version)]
 struct Cli {
     /// Invoke a trusted same-user drawer shortcut on the running panel.
     #[arg(long, value_enum, conflicts_with_all = ["print_config_schema", "validate_config", "window_control", "agent_reload"])]
     drawer: Option<DrawerCommand>,
+
+    /// Export a named palette for an optional consumer as a versioned TOML document.
+    #[arg(long, value_enum, exclusive = true)]
+    export_palette: Option<ExportPalette>,
 
     /// Print the versioned built-in module configuration schema as JSON and exit.
     #[arg(long)]
@@ -2122,11 +2293,26 @@ struct Cli {
     revision: Option<String>,
 }
 
-fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes::ThemeLoadError> {
-    let themes = hyprdeck_themes::embedded_theme_names()
+fn resolve_config_theme(mut config: hyprdeck_core::Config) -> hyprdeck_core::Config {
+    let id = hyprdeck_themes::resolve_theme_id(&config.theme);
+    if id != config.theme {
+        info!("theme {} is retained as an alias for {id}", config.theme);
+        config.theme = id.to_owned();
+    }
+    config
+}
+
+fn editor_config_schema() -> hyprdeck_core::ConfigSchema {
+    let themes = hyprdeck_themes::available_theme_ids()
         .into_iter()
-        .map(|id| {
-            let theme = hyprdeck_themes::load_theme(id)?;
+        .filter_map(|id| {
+            let theme = match hyprdeck_themes::load_theme(&id) {
+                Ok(theme) => theme,
+                Err(error) => {
+                    warn!("omitting theme {id} from editor choices: {error}");
+                    return None;
+                }
+            };
             let mut modules = Vec::new();
             for module in theme.panels.iter().flat_map(|panel| {
                 panel
@@ -2139,15 +2325,26 @@ fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes
                     modules.push(module.clone());
                 }
             }
-            Ok(hyprdeck_core::ThemeMetadata {
-                id: id.to_owned(),
+            // HyprCube filters module fields to the selected theme. SpaceTime
+            // is opened by these widgets rather than occupying its own slot,
+            // but its shared card settings still belong in the same editor.
+            if id == "vexa"
+                && !modules.iter().any(|module| module == "time_details")
+                && modules.iter().any(|module| {
+                    matches!(module.as_str(), "clock" | "calendar" | "lunar" | "weather")
+                })
+            {
+                modules.push("time_details".into());
+            }
+            Some(hyprdeck_core::ThemeMetadata {
+                id,
                 name: theme.name,
                 description: theme.description,
                 modules,
             })
         })
-        .collect::<Result<Vec<_>, hyprdeck_themes::ThemeLoadError>>()?;
-    Ok(hyprdeck_modules::builtin_config_schema().with_themes(themes))
+        .collect();
+    hyprdeck_modules::builtin_config_schema().with_themes(themes)
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
@@ -2156,6 +2353,14 @@ fn editor_config_schema() -> Result<hyprdeck_core::ConfigSchema, hyprdeck_themes
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── 0. Parse CLI (handles --version / -V and exits early) ────────────────
     let cli = Cli::parse();
+    if let Some(ExportPalette::VexaMidnight) = cli.export_palette {
+        let config_path = hyprdeck_core::default_config_path()?;
+        let config = hyprdeck_core::Config::load_or_default(&config_path)?;
+        if let Some(colors) = hyprdeck_themes::vexa_midnight(&config.theme) {
+            println!("version = 1\nid = \"vexa-midnight\"\ncolors = {colors:?}");
+        }
+        return Ok(());
+    }
     if let Some(command) = cli.drawer {
         InstanceControl::request_drawer(command).await?;
         return Ok(());
@@ -2166,15 +2371,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Ok(());
     }
     if cli.print_config_schema {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&editor_config_schema()?)?
-        );
+        println!("{}", serde_json::to_string_pretty(&editor_config_schema())?);
         return Ok(());
     }
     if let Some(path) = cli.validate_config {
-        let config = hyprdeck_core::Config::load(&path)?;
-        let diagnostics = config.validate_with_schema(&editor_config_schema()?);
+        let config = resolve_config_theme(hyprdeck_core::Config::load(&path)?);
+        let diagnostics = config.validate_with_schema(&editor_config_schema());
         println!("{}", serde_json::to_string_pretty(&diagnostics)?);
         if diagnostics
             .iter()
@@ -2219,7 +2421,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // ── 2. Load config ────────────────────────────────────
     let config_path = hyprdeck_core::default_config_path()?;
     info!("Loading config from {:?}", config_path);
-    let config = hyprdeck_core::Config::load(&config_path)?;
+    let config = resolve_config_theme(hyprdeck_core::Config::load_or_default(&config_path)?);
     info!("Theme: {}", config.theme);
 
     // The service is opt-in so HyprDeck never unexpectedly races an existing
@@ -2533,6 +2735,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
             _ = popup_close_interval.tick() => {
                 app_state.close_expired_popups();
+                app_state.tick_hover_preview(&qh);
                 app_state.tick_handoff();
             }
 

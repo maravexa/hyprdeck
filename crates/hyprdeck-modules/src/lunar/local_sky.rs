@@ -19,6 +19,8 @@ pub(super) const LON: f64 = -77.6088;
 pub(super) struct Position {
     pub az: f64,
     pub alt: f64,
+    pub clock_degrees: f64,
+    pub crosses_horizon: bool,
     semidiameter: f64,
 }
 
@@ -28,6 +30,22 @@ fn s(d: f64) -> f64 {
 
 fn c(d: f64) -> f64 {
     d.to_radians().cos()
+}
+
+/// Clockwise from upper transit. Where a body crosses the horizon, map its
+/// geometric rising/setting hour angles to nine/three o'clock respectively.
+fn celestial_clock(hour: f64, horizon_cos: f64) -> (f64, bool) {
+    let h = hour.abs();
+    if !(-1.0..1.0).contains(&horizon_cos) || horizon_cos == -1.0 {
+        return (hour.rem_euclid(360.), false);
+    }
+    let crossing = horizon_cos.acos().to_degrees();
+    let angle = if h <= crossing {
+        90. * h / crossing
+    } else {
+        90. + 90. * (h - crossing) / (180. - crossing)
+    };
+    ((angle * hour.signum()).rem_euclid(360.), true)
 }
 
 /// UTC instant, WGS84 geodetic latitude and east-positive longitude, sea-level observer.
@@ -52,7 +70,13 @@ pub(super) fn position(body: SkyBody, utc: i64, lat: f64, lon: f64) -> Position 
     let axial = z - n * (1. - e2) * s(lat);
     let north = -s(lat) * radial + c(lat) * axial;
     let up = c(lat) * radial + s(lat) * axial;
+    let hour = (-east).atan2(radial).to_degrees();
+    let declination = axial.atan2(radial.hypot(east));
+    let (clock_degrees, crosses_horizon) =
+        celestial_clock(hour, -lat.to_radians().tan() * declination.tan());
     Position {
+        clock_degrees,
+        crosses_horizon,
         az: east.atan2(north).to_degrees().rem_euclid(360.),
         alt: up.atan2(north.hypot(east)).to_degrees(),
         semidiameter: (radius / up.hypot(north.hypot(east))).asin().to_degrees(),
@@ -313,6 +337,24 @@ fn extreme(mut lo: i64, mut hi: i64, value: impl Fn(i64) -> f64) -> i64 {
 mod tests {
     use super::*;
     use chrono::DateTime;
+    #[test]
+    fn clock_turns_clockwise_and_keeps_horizon_crossings_at_three_and_nine() {
+        let crossing = 63_f64;
+        let threshold = c(crossing);
+        let stamps = [-180., -100., -63., -30., 0., 30., 63., 100., 180.];
+        let degrees = stamps.map(|h| celestial_clock(h, threshold).0);
+        assert!(
+            degrees
+                .into_iter()
+                .zip([
+                    180., 241.53846, 270., 317.14286, 0., 42.85714, 90., 118.46154, 180.
+                ])
+                .all(|(a, b)| (a - b).abs() < 0.0001)
+        );
+        assert_eq!(celestial_clock(90., 1.1), (90., false));
+        assert_eq!(celestial_clock(-90., -1.1), (270., false));
+    }
+
     #[test]
     fn independent_jpl_reference() {
         // Independently baked JPL Horizons DE441 Moon/301, site coord@399,

@@ -1,6 +1,6 @@
 # Run drawer
 
-The Classic GNOME top bar's double arrow opens HyprDeck's Run drawer. Type
+The Vexa top bar's double arrow opens HyprDeck's Run drawer. Type
 an application name or several keywords to narrow the installed app list.
 Use the arrows, Page Up / Page Down, or the mouse to choose a row, Enter
 to launch it, and Escape to close. Ctrl+U clears the search. The drawer

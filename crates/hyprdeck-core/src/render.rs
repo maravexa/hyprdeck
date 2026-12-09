@@ -844,23 +844,8 @@ pub fn render_panel(
     // Draw panel background
     canvas.draw_panel_background(layout.background_bounds, style);
 
-    // Draw a single background per hovered target, before any module content.
     if let Some(r) = hover {
-        let radius = 5.;
-        canvas.fill_rounded_rect(r, [0, 0, 0, 65], radius);
-        if let Some(path) = rounded_rect_path(&r.inset(0.5, 0.5, 0.5, 0.5), radius - 0.5) {
-            let [red, green, blue, alpha] = style.colors.accent;
-            let mut paint = Paint::default();
-            paint.set_color_rgba8(red, green, blue, alpha);
-            paint.anti_alias = true;
-            canvas.pixmap.stroke_path(
-                &path,
-                &paint,
-                &Stroke::default(),
-                crate::popup::raster_transform(),
-                None,
-            );
-        }
+        paint_hover(canvas.pixmap_mut(), r, theme_ctx.colors.drawer.accent, 5.);
     }
 
     // Render each module into its assigned bounds
@@ -868,6 +853,21 @@ pub fn render_panel(
         if let Some(module) = modules.iter().find(|m| m.id() == module_id) {
             module.render(canvas.pixmap_mut(), theme_ctx, *bounds);
         }
+    }
+}
+
+/// The same native-resolution darkened, rounded hover used for bars and cards.
+pub fn paint_hover(canvas: &mut Pixmap, r: Rect, outline: Color, radius: f32) {
+    let transform = crate::popup::raster_transform();
+    let Some(fill) = rounded_rect_path(&r, radius) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(0, 0, 0, 65);
+    canvas.fill_path(&fill, &paint, FillRule::Winding, transform, None);
+    if let Some(path) = rounded_rect_path(&r.inset(0.5, 0.5, 0.5, 0.5), (radius - 0.5).max(0.)) {
+        paint.set_color_rgba8(outline[0], outline[1], outline[2], outline[3]);
+        canvas.stroke_path(&path, &paint, &Stroke::default(), transform, None);
     }
 }
 

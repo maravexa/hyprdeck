@@ -69,10 +69,18 @@ fn resolve_config_path(
     Ok(config_dir.join("hypr").join("hyprdeck.toml"))
 }
 
+/// Embedded theme selected when none is specified.
+pub const DEFAULT_THEME: &str = "vexa";
+
+fn default_theme() -> String {
+    DEFAULT_THEME.into()
+}
+
 /// Top-level user configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
     /// Name of the selected embedded or user theme.
+    #[serde(default = "default_theme")]
     pub theme: String,
     /// Per-field overrides applied on top of the selected theme.
     #[serde(default)]
@@ -202,6 +210,14 @@ pub struct ModuleConfigs {
 }
 
 impl Config {
+    /// Use default settings for an absent config, never for an unreadable or invalid one.
+    pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
+        match Self::load(path) {
+            Err(ConfigError::NotFound(_)) => toml::from_str("").map_err(ConfigError::from),
+            result => result,
+        }
+    }
+
     /// Load and decode a configuration file.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let source = fs::read_to_string(path).map_err(|source| {
@@ -460,7 +476,7 @@ impl ConfigSchema {
             let options = themes.iter().map(|theme| theme.id.clone()).collect();
             field.field_type = ConfigFieldType::Choice {
                 options,
-                default: "win7".to_owned(),
+                default: DEFAULT_THEME.to_owned(),
             };
         }
         self.themes = themes;
@@ -486,7 +502,7 @@ fn shared_config_fields() -> Vec<ConfigField> {
             label: "Theme".into(),
             description: "Embedded or user theme selected for every panel.".into(),
             field_type: ConfigFieldType::Text {
-                default: "win7".into(),
+                default: DEFAULT_THEME.into(),
             },
         },
         ConfigField {
@@ -902,10 +918,10 @@ max_visible = 3
 
         let mut config = sample_config();
         config.save_atomic(&path).unwrap();
-        config.theme = "gnome_classic".into();
+        config.theme = "vexa".into();
         config.save_atomic(&path).unwrap();
 
-        assert_eq!(Config::load(&path).unwrap().theme, "gnome_classic");
+        assert_eq!(Config::load(&path).unwrap().theme, "vexa");
         assert_eq!(Config::load(&backup_path(&path)).unwrap().theme, "win7");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1014,4 +1030,25 @@ max_visible = 3
         let path = resolve_config_path(Some(OsString::new()), Some("/home/test".into())).unwrap();
         assert_eq!(path, Path::new("/home/test/.config/hypr/hyprdeck.toml"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vexa_is_the_default_theme() {
+    let config: Config = toml::from_str("").unwrap();
+    assert_eq!(config.theme, DEFAULT_THEME);
+    let dir = std::env::temp_dir().join(format!(
+        "hyprdeck-default-theme-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("hyprdeck.toml");
+    assert_eq!(Config::load_or_default(&path).unwrap().theme, DEFAULT_THEME);
+    std::fs::write(&path, "[broken").unwrap();
+    assert!(Config::load_or_default(&path).is_err());
+    fs::remove_dir_all(dir).unwrap();
 }

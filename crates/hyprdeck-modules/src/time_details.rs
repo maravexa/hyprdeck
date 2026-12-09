@@ -1,4 +1,4 @@
-//! One time-details sidebar built from the three live bar modules and Sol.
+//! One SpaceTime sidebar built from the live bar modules and Sol.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,19 +19,181 @@ use crate::{
 };
 
 pub const ID: &str = "time_details";
-const MODULE_IDS: [&str; 3] = ["clock", "calendar", "lunar"];
+const WEATHER: usize = 2;
+const MODULE_IDS: [&str; 4] = ["clock", "calendar", "lunar", "weather"];
 const CALENDAR: usize = 1;
-const BG: [u8; 4] = [11, 21, 43, 235];
-const CARD: [u8; 4] = [29, 42, 66, 235];
-const TEXT: [u8; 4] = [229, 239, 255, 255];
 const HEADER: f32 = 52.;
 const MARGIN: f32 = 12.;
 const INSET: f32 = 6.;
 const GAP: f32 = 8.;
 
+macro_rules! focus_metric {
+    ($kind:ident: $fallback:ident; $($value:ident = $label:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+        pub(crate) enum $kind { #[default] $fallback, $($value),+ }
+        impl $kind {
+            fn parse(value: Option<&toml::Value>) -> Self {
+                match value.and_then(toml::Value::as_str) {
+                    $(Some($label) => Self::$value,)+
+                    _ => Self::$fallback,
+                }
+            }
+        }
+    }
+}
+focus_metric!(ClockFocus: None; Timezone = "timezone", Utc = "utc");
+focus_metric!(CalendarFocus: Year; Today = "today", Selected = "selected", None = "none");
+focus_metric!(WeatherFocus: Source; Temperature = "temperature", Conditions = "conditions", None = "none");
+focus_metric!(LunaFocus: Illumination; Phase = "phase", Altitude = "altitude", None = "none");
+focus_metric!(SolFocus: NextEvent; Daylight = "daylight", Altitude = "altitude", None = "none");
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct FocusConfig {
+    pub clock: ClockFocus,
+    pub calendar: CalendarFocus,
+    pub weather: WeatherFocus,
+    pub luna: LunaFocus,
+    pub sol: SolFocus,
+}
+
+impl FocusConfig {
+    pub(crate) fn parse(t: &toml::Value) -> Self {
+        let t = t.get("focus").unwrap_or(t);
+        Self {
+            clock: ClockFocus::parse(t.get("clock")),
+            calendar: CalendarFocus::parse(t.get("calendar")),
+            weather: WeatherFocus::parse(t.get("weather")),
+            luna: LunaFocus::parse(t.get("luna")),
+            sol: SolFocus::parse(t.get("sol")),
+        }
+    }
+}
+
+pub(crate) fn config_schema() -> ModuleConfigSchema {
+    use hyprdeck_core::{ConfigField, ConfigFieldType};
+    let choice = |key: &str, label: &str, options: &[(&str, &str)]| ConfigField {
+        key: format!("focus.{key}"),
+        label: label.to_owned(),
+        description: "Readout shown on the right of this SpaceTime card heading.".to_owned(),
+        field_type: ConfigFieldType::LabeledChoice {
+            options: options
+                .iter()
+                .map(|(value, _)| (*value).to_owned())
+                .collect(),
+            labels: options
+                .iter()
+                .map(|(_, label)| (*label).to_owned())
+                .collect(),
+            default: options[0].0.to_owned(),
+        },
+    };
+    ModuleConfigSchema {
+        module_id: ID.to_owned(),
+        fields: vec![
+            choice(
+                "clock",
+                "Clock header",
+                &[
+                    ("none", "None"),
+                    ("timezone", "Time zone"),
+                    ("utc", "UTC time"),
+                ],
+            ),
+            choice(
+                "calendar",
+                "Calendar header",
+                &[
+                    ("year", "Displayed year"),
+                    ("today", "Today"),
+                    ("selected", "Selected date"),
+                    ("none", "None"),
+                ],
+            ),
+            choice(
+                "weather",
+                "Weather header",
+                &[
+                    ("source", "Data source"),
+                    ("temperature", "Temperature"),
+                    ("conditions", "Current conditions"),
+                    ("none", "None"),
+                ],
+            ),
+            choice(
+                "luna",
+                "Luna header",
+                &[
+                    ("illumination", "Percent illuminated"),
+                    ("phase", "Moon phase"),
+                    ("altitude", "Altitude"),
+                    ("none", "None"),
+                ],
+            ),
+            choice(
+                "sol",
+                "Sol header",
+                &[
+                    ("next_event", "Next sunrise or sunset"),
+                    ("daylight", "Daylight duration"),
+                    ("altitude", "Altitude"),
+                    ("none", "None"),
+                ],
+            ),
+        ],
+    }
+}
+
+/// Draw a measured, right-aligned secondary readout without ever invading adjacent controls.
+pub(crate) fn draw_focus(
+    canvas: &mut Pixmap,
+    theme: &ThemeContext,
+    bounds: Rect,
+    text: &str,
+    ink: [u8; 4],
+) {
+    if text.is_empty() || bounds.width < 20. {
+        return;
+    }
+    let font = &theme.fonts.family;
+    let natural = draw::measure_text_line(text, font, 12.).max(1.);
+    let size = (12. * ((bounds.width - 2.) / natural)).clamp(9., 12.);
+    let measured = |label: &str| draw::measure_text_line(label, font, size).ceil() + 1.;
+    let mut short = String::new();
+    let label = if measured(text) <= bounds.width {
+        text
+    } else {
+        for (end, _) in text.char_indices().skip(1) {
+            let candidate = format!("{}…", &text[..end]);
+            if measured(&candidate) > bounds.width {
+                break;
+            }
+            short = candidate;
+        }
+        if short.is_empty() {
+            return;
+        }
+        &short
+    };
+    let width = measured(label);
+    draw::draw_text(
+        canvas,
+        label,
+        Rect::new(
+            bounds.x + bounds.width - width,
+            bounds.y,
+            width,
+            bounds.height,
+        ),
+        font,
+        size,
+        ink,
+    );
+}
+
 /// Shared drawer selection; retained by each child after construction.
 #[derive(Default)]
 pub(crate) struct GroupObserver {
+    pub focus: FocusConfig,
     selection: Mutex<Option<(ObserverPicker, u64)>>,
     utc: AtomicI64,
 }
@@ -59,7 +221,24 @@ pub(crate) fn drawer_observer() -> Option<Arc<GroupObserver>> {
     CONSTRUCTING.with_borrow(Clone::clone)
 }
 
+pub(crate) fn selected_observer(config: &LunarConfig) -> Observer {
+    LAST_OBSERVER
+        .get_or_init(Mutex::default)
+        .lock()
+        .ok()
+        .and_then(|observer| observer.clone())
+        .unwrap_or_else(|| Observer::from_config(config))
+}
+
 impl GroupObserver {
+    #[cfg(test)]
+    pub(crate) fn testing_focus(focus: FocusConfig) -> Self {
+        Self {
+            focus,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn utc(&self) -> i64 {
         self.utc.load(Ordering::Relaxed)
     }
@@ -138,11 +317,11 @@ pub fn is_trigger(id: &str) -> bool {
 
 /// Leaves individual bar widgets and their configurations untouched. Only grouped
 /// popup creation is overridden, collecting the real sibling modules' content.
-pub(crate) struct TimeTrigger(Box<dyn PanelModule>);
+pub(crate) struct TimeTrigger(Box<dyn PanelModule>, FocusConfig);
 
 impl TimeTrigger {
-    pub fn new(module: Box<dyn PanelModule>) -> Self {
-        Self(module)
+    pub fn new(module: Box<dyn PanelModule>, focus: FocusConfig) -> Self {
+        Self(module, focus)
     }
 }
 
@@ -210,8 +389,20 @@ impl PanelModule for TimeTrigger {
             calendar.as_ref(),
             luna.as_ref(),
             chrono::Utc::now().timestamp(),
+            self.1,
         )
-        .map(|drawer| Box::new(drawer) as Box<dyn PopupContent>)
+        .map(|mut drawer| {
+            if let Some(weather) = find("weather") {
+                let weather = with_observer(drawer.observer.clone(), || weather.popup_content());
+                if let Some(mut weather) = weather {
+                    weather.update();
+                    drawer.children.insert(WEATHER, weather);
+                    drawer.has_weather = true;
+                    drawer.reveal_weather.set(self.id() == "weather");
+                }
+            }
+            Box::new(drawer) as Box<dyn PopupContent>
+        })
         .or_else(|| self.0.popup_content())
     }
 }
@@ -229,7 +420,10 @@ struct TimeDetails {
     scroll_limit: Cell<f32>,
     sections: RefCell<Vec<Section>>,
     focused_card: Option<usize>,
+    hover: Option<usize>,
     reveal_calendar_from: Cell<Option<f32>>,
+    reveal_weather: Cell<bool>,
+    has_weather: bool,
 }
 
 impl TimeDetails {
@@ -238,8 +432,12 @@ impl TimeDetails {
         calendar: &dyn PanelModule,
         luna: &dyn PanelModule,
         utc: i64,
+        focus: FocusConfig,
     ) -> Option<Self> {
-        let group = Arc::new(GroupObserver::default());
+        let group = Arc::new(GroupObserver {
+            focus,
+            ..Default::default()
+        });
         group.set_utc(utc);
         with_observer(group.clone(), || {
             let mut children = vec![
@@ -264,7 +462,10 @@ impl TimeDetails {
             scroll_limit: Cell::new(0.),
             sections: RefCell::new(Vec::new()),
             focused_card: None,
+            hover: None,
             reveal_calendar_from: Cell::new(None),
+            reveal_weather: Cell::new(false),
+            has_weather: false,
         }
     }
 
@@ -294,6 +495,11 @@ impl TimeDetails {
         let limit = (y - GAP + MARGIN - viewport).max(0.);
         self.scroll_limit.set(limit);
         let mut offset = self.scroll.get().min(limit);
+        if self.reveal_weather.replace(false)
+            && let Some(weather) = sections.get(WEATHER)
+        {
+            offset = (weather.card.y - MARGIN).min(limit).max(0.);
+        }
         if let Some(prior_height) = self.reveal_calendar_from.take()
             && let Some(section) = sections.get(CALENDAR)
             && section.body.height > prior_height
@@ -378,6 +584,9 @@ impl TimeDetails {
         let next_scroll = (old_scroll + dy).clamp(0., self.scroll_limit.get());
         self.scroll.set(next_scroll);
         if (old_scroll - next_scroll).abs() > f32::EPSILON {
+            if let Some(old) = self.hover.take() {
+                self.children[old].pointer_left();
+            }
             PopupEventResult::Handled
         } else {
             PopupEventResult::Ignored
@@ -407,7 +616,11 @@ impl PopupContent for TimeDetails {
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         canvas.fill(tiny_skia::Color::TRANSPARENT);
-        draw::fill_rect(canvas, bounds, BG);
+        draw::fill_rect(
+            canvas,
+            bounds,
+            crate::render_utils::dim_color(theme.colors.drawer.background, 235. / 255.),
+        );
         let title = "SpaceTime Details";
         let title_width = (location_button(bounds).x - 24.).max(1.);
         let measured = draw::measure_text_line(title, &theme.fonts.family, 22.).max(1.);
@@ -417,7 +630,7 @@ impl PopupContent for TimeDetails {
             Rect::new(16., 8., title_width, 36.),
             &theme.fonts.family,
             22. * (title_width / measured).min(1.),
-            TEXT,
+            theme.colors.drawer.foreground,
         );
         let viewport = (bounds.height - HEADER).max(0.);
         let scale = hyprdeck_core::popup::raster_scale();
@@ -432,7 +645,16 @@ impl PopupContent for TimeDetails {
             if card.y + card.height <= 0. || card.y >= viewport {
                 continue;
             }
-            draw::fill_rounded_rect(&mut list, card, CARD, 8.);
+            draw::paint_detail_card(
+                &mut list,
+                card,
+                theme,
+                if self.hover == Some(i) {
+                    draw::DetailCardState::Hovered
+                } else {
+                    draw::DetailCardState::Resting
+                },
+            );
             // Render nested popups in their own canvas: preserve clipping and
             // output density without retaining a duplicate module instance.
             if body.y + body.height > 0.
@@ -464,7 +686,7 @@ impl PopupContent for TimeDetails {
             draw::fill_rounded_rect(
                 &mut list,
                 Rect::new(bounds.width - 6., y, 3., thumb),
-                [87, 143, 172, 210],
+                crate::render_utils::dim_color(theme.colors.drawer.separator, 210. / 255.),
                 1.5,
             );
         }
@@ -477,10 +699,36 @@ impl PopupContent for TimeDetails {
     }
 
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult {
-        if let Some(result) = self.picker_event(event, bounds) {
-            return result;
+        let before = self.hover;
+        if let InputEvent::MouseMove { x, y } = *event {
+            let picker_open = self.observer.picker(|p| p.open).unwrap_or(false);
+            self.hover = if !picker_open && y >= HEADER && y < bounds.height {
+                let point = Point::new(x, y - HEADER);
+                self.sections
+                    .borrow()
+                    .iter()
+                    .position(|section| section.card.contains(point))
+            } else {
+                None
+            };
+            if before != self.hover
+                && let Some(old) = before
+            {
+                self.children[old].pointer_left();
+            }
         }
-        match *event {
+        let hover_changed = before != self.hover;
+        let repaint = |result| {
+            if hover_changed && matches!(result, PopupEventResult::Ignored) {
+                PopupEventResult::Handled
+            } else {
+                result
+            }
+        };
+        if let Some(result) = self.picker_event(event, bounds) {
+            return repaint(result);
+        }
+        repaint(match *event {
             InputEvent::Scroll { dy, .. } if dy.is_finite() && dy != 0. => {
                 if let Some(i) = self.focused_card
                     && let Some(section) = self.sections.borrow().get(i).copied()
@@ -504,6 +752,12 @@ impl PopupContent for TimeDetails {
                     if !matches!(result, PopupEventResult::Ignored) {
                         self.reveal_calendar_from
                             .set((i == CALENDAR).then_some(body.height));
+                        if i == WEATHER
+                            && self.has_weather
+                            && body.height <= crate::spacetime_weather::SUMMARY
+                        {
+                            self.reveal_weather.set(true);
+                        }
                         return result;
                     }
                 }
@@ -527,7 +781,7 @@ impl PopupContent for TimeDetails {
                     .enumerate()
                     .find(|(_, section)| section.card.contains(point))
                 else {
-                    return PopupEventResult::Ignored;
+                    return repaint(PopupEventResult::Ignored);
                 };
                 let body = section.body;
                 let x = (point.x - body.x).clamp(0., (body.width - 0.01).max(0.));
@@ -549,21 +803,33 @@ impl PopupContent for TimeDetails {
                     self.focused_card = Some(i);
                     self.reveal_calendar_from
                         .set((i == CALENDAR).then_some(body.height));
+                    if i == WEATHER
+                        && self.has_weather
+                        && body.height <= crate::spacetime_weather::SUMMARY
+                    {
+                        self.reveal_weather.set(true);
+                    }
                 }
                 result
             }
             _ => PopupEventResult::Ignored,
-        }
+        })
     }
 
     fn pointer_left(&mut self) -> bool {
         self.children
             .iter_mut()
-            .fold(false, |dirty, child| child.pointer_left() | dirty)
+            .fold(self.hover.take().is_some(), |dirty, child| {
+                child.pointer_left() | dirty
+            })
     }
 
     fn update(&mut self) -> bool {
-        self.observer.set_utc(chrono::Utc::now().timestamp());
+        self.update_at(chrono::Utc::now())
+    }
+
+    fn update_at(&mut self, utc: chrono::DateTime<chrono::Utc>) -> bool {
+        self.observer.set_utc(utc.timestamp());
         let (paint, _) = self.observer.edit(ObserverPicker::poll);
         self.children
             .iter_mut()
@@ -577,8 +843,192 @@ mod tests {
     use chrono::{Datelike, Timelike};
     use hyprdeck_core::popup::with_scale;
 
+    static OBSERVER_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn normal_grouped_calendar_popup_redraws_across_rochester_midnight() {
+        use hyprdeck_core::PopupState;
+        let _guard = OBSERVER_TEST_MUTEX.lock().unwrap();
+        let modules: Vec<_> = ["clock", "calendar", "lunar"]
+            .into_iter()
+            .map(|id| {
+                crate::create_module(id, toml::toml! { _time_details_group = true }.into()).unwrap()
+            })
+            .collect();
+        let open = || {
+            let mut state = PopupState::new();
+            state.open(
+                "calendar".into(),
+                modules[1].grouped_popup_content(&modules).unwrap(),
+            );
+            state
+        };
+        let early = chrono::DateTime::parse_from_rfc3339("2026-12-09T04:59:59Z")
+            .unwrap()
+            .to_utc();
+        let late = early + chrono::Duration::seconds(1);
+        let mut live = open();
+        let theme = crate::lunar::tests::test_theme();
+        let b = Rect::new(0., 0., 412., 1100.);
+        let calendar_pixels = |popup: &mut PopupState| {
+            let mut image = Pixmap::new(412, 1100).unwrap();
+            popup.render(&mut image, &theme, b);
+            image.data()[232 * 412 * 4..455 * 412 * 4].to_vec()
+        };
+        live.update_at(early);
+        let before = calendar_pixels(&mut live);
+        assert!(live.update_at(late));
+        assert!(live.dirty);
+        let after = calendar_pixels(&mut live);
+        assert!(before != after, "the open Calendar redraws after midnight");
+        let mut reopened = open();
+        reopened.update_at(late);
+        assert!(
+            after == calendar_pixels(&mut reopened),
+            "the open drawer matches a freshly opened Calendar"
+        );
+    }
+
+    #[test]
+    fn selectable_schema_modes_round_trip_to_independent_group_readouts() {
+        let value: toml::Value = toml::from_str(
+            r#"
+            [focus]
+            clock = "utc"
+            calendar = "today"
+            weather = "conditions"
+            luna = "phase"
+            sol = "daylight"
+        "#,
+        )
+        .unwrap();
+        let config = FocusConfig::parse(&value);
+        assert_eq!(
+            config,
+            FocusConfig {
+                clock: ClockFocus::Utc,
+                calendar: CalendarFocus::Today,
+                weather: WeatherFocus::Conditions,
+                luna: LunaFocus::Phase,
+                sol: SolFocus::Daylight,
+            }
+        );
+        let invalid: toml::Value = toml::from_str(
+            r#"
+            [focus]
+            calendar = "bad"
+            weather = 7
+            luna = "none"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            FocusConfig::parse(&invalid),
+            FocusConfig {
+                luna: LunaFocus::None,
+                ..Default::default()
+            }
+        );
+        let schema = config_schema();
+        assert_eq!(schema.fields.len(), 5);
+        for field in schema.fields {
+            assert!(field.key.starts_with("focus."));
+            if let hyprdeck_core::ConfigFieldType::LabeledChoice {
+                options,
+                labels,
+                default,
+            } = field.field_type
+            {
+                assert_eq!(options.len(), labels.len());
+                assert!(options.iter().any(|v| v == "none"));
+                assert_eq!(options[0], default);
+            } else {
+                panic!("editor must expose choices");
+            }
+        }
+    }
+
+    #[test]
+    fn alternative_header_readouts_stay_in_their_title_rows_at_both_densities() {
+        let mk = |id| {
+            crate::create_module(id, toml::toml! { _time_details_group = true }.into()).unwrap()
+        };
+        let (clock, calendar, luna) = (mk("clock"), mk("calendar"), mk("lunar"));
+        let instant = chrono::DateTime::parse_from_rfc3339("2026-12-08T16:00:00Z")
+            .unwrap()
+            .timestamp();
+        let theme = crate::lunar::tests::test_theme();
+        let baseline = TimeDetails::from_siblings(
+            clock.as_ref(),
+            calendar.as_ref(),
+            luna.as_ref(),
+            instant,
+            FocusConfig::default(),
+        )
+        .unwrap();
+        let alt = TimeDetails::from_siblings(
+            clock.as_ref(),
+            calendar.as_ref(),
+            luna.as_ref(),
+            instant,
+            FocusConfig {
+                clock: ClockFocus::Utc,
+                calendar: CalendarFocus::Today,
+                luna: LunaFocus::Phase,
+                sol: SolFocus::Daylight,
+                ..FocusConfig::default()
+            },
+        )
+        .unwrap();
+        let bounds = Rect::new(0., 0., 412., 1100.);
+        for scale in [1, 2] {
+            let render = |drawer: &TimeDetails| {
+                let mut pix = Pixmap::new(412 * scale, 1100 * scale).unwrap();
+                with_scale(scale as f32, || drawer.render(&mut pix, &theme, bounds));
+                pix
+            };
+            let a = render(&baseline);
+            let b = render(&alt);
+            let crop = |pix: &Pixmap, section: Section, range: std::ops::Range<usize>| {
+                let sy = ((section.body.y + HEADER + 1.) * scale as f32) as usize;
+                let w = pix.width() as usize;
+                (sy..sy + 19 * scale as usize)
+                    .flat_map(|y| {
+                        &pix.data()[(y * w + range.start * scale as usize) * 4
+                            ..(y * w + range.end * scale as usize) * 4]
+                    })
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            for i in 0..4 {
+                let x = if i < 2 { 250..385 } else { 72..230 };
+                assert!(
+                    crop(&a, baseline.sections.borrow()[i], x.clone())
+                        != crop(&b, alt.sections.borrow()[i], x),
+                    "card {i} at {scale}x"
+                );
+                if i >= 2 {
+                    assert!(
+                        crop(&a, baseline.sections.borrow()[i], 330..388)
+                            == crop(&b, alt.sections.borrow()[i], 330..388),
+                        "angle remains fixed in card {i} at {scale}x"
+                    );
+                }
+            }
+            if scale == 1
+                && let Ok(dir) = std::env::var("HYPRDECK_FOCUS_PROOF")
+            {
+                a.save_png(std::path::Path::new(&dir).join("SpaceTime-default-focus.png"))
+                    .unwrap();
+                b.save_png(std::path::Path::new(&dir).join("SpaceTime-alternative-focus.png"))
+                    .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn one_location_changes_clock_calendar_and_both_sky_cards_in_grouped_drawer() {
+        let _guard = OBSERVER_TEST_MUTEX.lock().unwrap();
         let modules: Vec<_> = ["clock", "calendar", "lunar"]
             .into_iter()
             .map(|id| {
@@ -595,6 +1045,7 @@ mod tests {
                 modules[1].as_ref(),
                 modules[2].as_ref(),
                 instant,
+                FocusConfig::default(),
             )
             .unwrap()
         };

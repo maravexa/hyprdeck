@@ -7,14 +7,9 @@ use hyprdeck_core::{
 
 use crate::{icon_utils, render_utils as draw};
 
-pub(crate) const TEXT: Color = [229, 239, 255, 255];
-pub(crate) const MUTED: Color = [156, 176, 205, 255];
-pub(crate) const CYAN: Color = [106, 222, 250, 255];
 pub(crate) const COMPACT_HEIGHT: f32 = NOTIFICATION_HEIGHT as f32;
 pub(crate) const TITLE_SIZE: f32 = 15.;
 pub(crate) const BODY_SIZE: f32 = 13.;
-const CARD_FILL: Color = [29, 42, 66, 255];
-const ICON_FILL: Color = [18, 29, 50, 255];
 const AGENT_CARD_FILL: Color = [63, 36, 25, 255];
 const AGENT_ICON_FILL: Color = [87, 47, 30, 255];
 const AGENT_TEXT: Color = [255, 233, 219, 255];
@@ -36,6 +31,66 @@ fn content_left(width: f32) -> f32 {
 
 pub(crate) fn text_width(width: f32) -> f32 {
     (width - content_left(width) - PADDING).max(0.)
+}
+
+pub(crate) fn drawer_text_width(width: f32) -> f32 {
+    (text_width(width) - 33.).max(0.)
+}
+
+pub(crate) fn wrap(text: &str, width: f32, font: &str, size: f32) -> Vec<String> {
+    wrap_limited(text, width, font, size, usize::MAX)
+}
+
+fn wrap_limited(text: &str, width: f32, font: &str, size: f32, max_lines: usize) -> Vec<String> {
+    let mut result = Vec::new();
+    let fits = |s: &str| draw::measure_text_line(s, font, size) <= width;
+    for paragraph in text.split_terminator('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() {
+                let candidate = format!("{line} {word}");
+                if fits(&candidate) {
+                    line = candidate;
+                    continue;
+                }
+                result.push(std::mem::take(&mut line));
+                if result.len() == max_lines {
+                    return result;
+                }
+            }
+            if fits(word) {
+                line.push_str(word);
+            } else {
+                for c in word.chars() {
+                    let last = line.len();
+                    line.push(c);
+                    if last != 0 && !fits(&line) {
+                        line.truncate(last);
+                        result.push(std::mem::take(&mut line));
+                        if result.len() == max_lines {
+                            return result;
+                        }
+                        line.push(c);
+                    }
+                }
+            }
+        }
+        result.push(line);
+        if result.len() == max_lines {
+            return result;
+        }
+    }
+    result
+}
+
+fn compact_body(body: &str, width: f32, font: &str) -> Vec<String> {
+    let ellipsis = draw::measure_text_line("…", font, BODY_SIZE);
+    let mut rows = wrap_limited(body, (width - ellipsis - 2.).max(1.), font, BODY_SIZE, 3);
+    if rows.len() > 2 {
+        rows.truncate(2);
+        rows[1].push('…');
+    }
+    rows
 }
 
 pub(crate) fn text_left(bounds: Rect) -> f32 {
@@ -93,12 +148,19 @@ impl<'a> From<&'a Notification> for CardContent<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CardOverlay {
+    IdleDrawer,
+    Hover,
+    DismissPreview(Color),
+}
+
 impl CardContent<'_> {
-    fn cue(&self) -> Color {
+    fn cue(&self, theme: &ThemeContext) -> Color {
         if self.agent_reload {
             handoff_visual::ORANGE
         } else {
-            CYAN
+            theme.colors.drawer.accent
         }
     }
 
@@ -130,18 +192,27 @@ impl CardContent<'_> {
         bounds: Rect,
         icon: Option<&image::RgbaImage>,
         expanded: Option<ExpandedText<'_>>,
-        border_preview: Option<Color>,
+        overlay: Option<CardOverlay>,
     ) {
-        let cue = self.cue();
+        let cue = self.cue(theme);
         let (fill, tile_fill, title_ink, detail_ink) = if self.agent_reload {
             (AGENT_CARD_FILL, AGENT_ICON_FILL, AGENT_TEXT, AGENT_MUTED)
         } else {
-            (CARD_FILL, ICON_FILL, TEXT, MUTED)
+            (
+                theme.colors.drawer.surface,
+                theme.colors.drawer.background,
+                theme.colors.drawer.foreground,
+                theme.colors.drawer.muted,
+            )
         };
         draw::fill_rounded_rect(canvas, bounds, fill, 8.);
         draw::stroke_rounded_rect(canvas, bounds, cue, 8., 2.);
-        if let Some(preview) = border_preview {
-            draw::stroke_rounded_rect(canvas, bounds, preview, 8., 2.);
+        match overlay {
+            Some(CardOverlay::Hover) => draw::paint_hover_with_ink(canvas, bounds, cue, 8.),
+            Some(CardOverlay::DismissPreview(preview)) => {
+                draw::stroke_rounded_rect(canvas, bounds, preview, 8., 2.);
+            }
+            Some(CardOverlay::IdleDrawer) | None => {}
         }
 
         let font = &theme.fonts.family;
@@ -177,7 +248,11 @@ impl CardContent<'_> {
         }
 
         let x = text_left(bounds);
-        let w = text_width(bounds.width);
+        let w = if overlay.is_some() {
+            drawer_text_width(bounds.width)
+        } else {
+            text_width(bounds.width)
+        };
         if w < PADDING || bounds.height < COMPACT_HEIGHT {
             return;
         }
@@ -259,7 +334,16 @@ impl CardContent<'_> {
                     body_line(line, index);
                 }
             } else {
-                body_line(&self.body.replace('\n', " "), 0);
+                for (index, line) in compact_body(self.body, w, font).iter().enumerate() {
+                    draw::draw_text(
+                        canvas,
+                        line,
+                        Rect::new(x, bounds.y + BODY_Y + index as f32 * BODY_ROW, w, BODY_ROW),
+                        font,
+                        BODY_SIZE,
+                        detail_ink,
+                    );
+                }
             }
         }
     }
@@ -315,9 +399,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn compact_body_wraps_long_paragraphs_and_preserves_short_messages() {
+        let text = "An ordinary application sent a long notification that should remain usable when collapsed.";
+        let lines = compact_body(text, 135., "sans-serif");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'));
+        assert_eq!(compact_body("Short", 200., "sans-serif"), ["Short"]);
+        assert_eq!(
+            compact_body("First\nSecond", 200., "sans-serif"),
+            ["First", "Second"]
+        );
+    }
+
     fn theme() -> ThemeContext {
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [9, 9, 9, 255],
                 foreground: [255; 4],
                 accent: [255, 0, 0, 255], // Must not change the notification's origin color.
@@ -409,7 +507,13 @@ mod tests {
                     AGENT_TEXT,
                     AGENT_MUTED,
                 ),
-                (CYAN, CARD_FILL, ICON_FILL, TEXT, MUTED),
+                (
+                    hyprdeck_core::panel::DrawerColors::default().accent,
+                    hyprdeck_core::panel::DrawerColors::default().surface,
+                    hyprdeck_core::panel::DrawerColors::default().background,
+                    hyprdeck_core::panel::DrawerColors::default().foreground,
+                    hyprdeck_core::panel::DrawerColors::default().muted,
+                ),
             ])
         {
             assert_eq!(stored.received_unix, Some(toast.received_unix()));

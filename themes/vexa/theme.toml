@@ -1,18 +1,18 @@
-name        = "Classic GNOME"
-description = "Traditional GNOME 2 layout with top and bottom panels"
+name        = "Vexa"
+description = "HyprDeck’s default top and bottom panels"
 
 [[panels]]
 edge     = "top"
 height   = 34
 layout   = "horizontal"
 auto_hide = { mode = "disabled" }
-modules_start  = ["menu_button", "workspace_drawer"]
-modules_center = ["lunar", "clock", "calendar"]
-modules_end    = ["notification_history", "quick_controls"]
+modules_start  = ["menu_button", "workspace_drawer", "daemon_bar"]
+modules_center = ["weather", "lunar", "clock", "calendar"]
+modules_end    = ["widget_tray", "notification_history", "quick_controls"]
 
 [panels.module_styles.window_list]
-active_background   = "#4a90d9"
-active_foreground   = "#ffffff"
+active_background   = "#6adefa"
+active_foreground   = "#0b152b"
 inactive_background = "#3c3b3700"
 inactive_foreground = "#eeeeec"
 
@@ -21,26 +21,26 @@ edge     = "bottom"
 height   = 34
 layout   = "horizontal"
 auto_hide = { mode = "disabled" }
-modules_start  = ["window_list"]
+modules_start  = ["window_layout", "window_list"]
 modules_center = []
 modules_end    = ["workspaces"]
 
 [panels.module_styles.window_list]
-active_background   = "#4a90d9"
-active_foreground   = "#ffffff"
+active_background   = "#6adefa"
+active_foreground   = "#0b152b"
 inactive_background = "#3c3b3700"
 inactive_foreground = "#eeeeec"
 
 [panels.module_styles.workspaces]
-active_background   = "#4a90d9"
-active_foreground   = "#ffffff"
+active_background   = "#6adefa"
+active_foreground   = "#0b152b"
 inactive_background = "#3c3b37"
 inactive_foreground = "#eeeeec"
 
 [style]
 background_color      = "#2e3436"
 foreground_color      = "#eeeeec"
-accent_color          = "#729fcf"
+accent_color          = "#6adefa"
 urgent_color          = "#cc0000"
 separator_color       = "#555753"
 font_family           = "Cantarell"
@@ -50,5 +50,5 @@ opacity               = 1.0
 # Gap between icon and readout halves in verbose display mode (logical px).
 verbose_text_padding  = 3.0
 # Blank space between adjacent module slots (logical px).
-# Classic GNOME 2 panels use a moderate gap matching their balanced visual density.
+# Vexa panels use a moderate gap matching their balanced visual density.
 module_gap            = 7.0

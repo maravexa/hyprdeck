@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+Coordinated HyprSuite release with [HyprCube 0.2.0](https://github.com/maravexa/hyprcube/releases/tag/v0.2.0), [HyprSaver 0.4.9](https://github.com/maravexa/hyprsaver/releases/tag/v0.4.9).
+
+### Added
+
+- Workspace-aware app switcher, live window previews on supported Hyprland
+  versions, status notifier tray, and on-demand read-only service inventory.
+- Unified quick controls, notification history, and SpaceTime drawers.
+  SpaceTime includes weather, air quality, UV, and local solar and lunar charts.
+- HyprSaver integration for browsing shaders and palettes and launching local
+  previews. The Vexa theme can provide the optional `vexa-midnight` palette.
+
+### Changed
+
+- Vexa is the default panel theme, with matching accent colors for the bars,
+  drawers, and taskbar. App and workspace controls share the same hover style.
+- Notification popups and history share the same card design, with actions
+  when the originating app provides them and a dedicated Clear All control.
+
 ### Changed
 
 - Desktop notifications use the unified zbus 6 API and retain Rust 1.89 support;
@@ -52,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime socket instead of creating another set of exclusive-zone panels.
 - Popup surfaces remain open across brief pointer-leave events while moving
   between their panel button and popup content.
-- The Classic GNOME status group has additional spacing, and its menu button
+- The Vexa status group has additional spacing, and its menu button
   executes Hyprland's `$menu` variable with a documented fallback.
 - Panel module actions (workspace switch, favorites launch, menu button, and
   window-list focus) are dispatched instead of being dropped by the binary.

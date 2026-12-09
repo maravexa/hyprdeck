@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
 use smithay_client_toolkit::shm::slot::SlotPool;
@@ -8,9 +10,7 @@ use crate::autohide::{AnimPhase, AutoHideMode, AutoHideState};
 use crate::geometry::{DisplayGeometry, Edge, Point, Rect, Size};
 use crate::ipc::event::HyprEvent;
 use crate::layout::{LayoutEngine, LayoutResult, ModuleGroups, ModuleSizeProvider};
-use crate::module::{
-    EventResult, InputEvent, MouseButton, PanelModule, ThemeContext, UpdateContext,
-};
+use crate::module::{EventResult, InputEvent, PanelModule, ThemeContext, UpdateContext};
 use crate::popup::PopupState;
 use crate::render::Canvas;
 
@@ -47,6 +47,7 @@ pub struct Panel {
     /// Keyboard events are routed here when no popup is open.
     pub hovered_module: Option<String>,
     cursor_position: Option<Point>,
+    hover_since: Option<Instant>,
     pub(crate) square_side_cells: bool,
     /// Whether this panel needs to be redrawn.
     pub dirty: bool,
@@ -163,6 +164,7 @@ impl Panel {
             popup: PopupState::new(),
             hovered_module: None,
             cursor_position: None,
+            hover_since: None,
             square_side_cells: false,
             dirty: true,
             needs_resize: false,
@@ -196,7 +198,7 @@ impl Panel {
         // Popup content is independent of the panel module render pass.  It
         // still needs the same regular update cadence so open dropdowns can
         // observe shared module state (for example external audio changes).
-        if self.popup.update() {
+        if self.popup.update_at(ctx.now.to_utc()) {
             needs_redraw = true;
         }
         if needs_redraw {
@@ -268,7 +270,13 @@ impl Panel {
     pub fn handle_input(&mut self, event: InputEvent) -> InputResult {
         // Update auto-hide state
         match &event {
-            InputEvent::MousePress { .. } | InputEvent::MouseRelease { .. } => {}
+            InputEvent::MousePress { .. } => {
+                self.hover_since = None;
+                if self.popup.is_hover_preview {
+                    self.popup.close();
+                }
+            }
+            InputEvent::MouseRelease { .. } => {}
             InputEvent::MouseMove { x, y } => {
                 let cursor = Point::new(*x, *y);
                 if let Some(layout) = &self.last_layout {
@@ -277,6 +285,18 @@ impl Panel {
                             .map(|r| [r.x, r.y, r.width, r.height])
                     };
                     self.dirty |= key(self.cursor_position) != key(Some(cursor));
+                }
+                let next = self.last_layout.as_ref().and_then(|layout| {
+                    layout
+                        .module_bounds
+                        .iter()
+                        .find(|(_, bounds)| bounds.contains(cursor))
+                        .map(|(id, _)| id.clone())
+                });
+                if next != self.hovered_module {
+                    self.clear_hovered_module();
+                    self.hover_since = next.as_ref().map(|_| Instant::now());
+                    self.hovered_module = next;
                 }
                 self.cursor_position = Some(cursor);
                 if self.layout.update_cursor(Some(cursor)) {
@@ -363,18 +383,20 @@ impl Panel {
         };
 
         if let Some(pt) = point {
-            let mut hit_any = false;
             for (module_id, bounds) in &layout.module_bounds {
                 if bounds.contains(pt) {
-                    hit_any = true;
-                    if matches!(&event, InputEvent::MouseMove { .. }) {
-                        self.hovered_module = Some(module_id.clone());
-                    }
-                    // Left-click on a popup-capable module toggles its popup.
-                    if let InputEvent::MousePress {
-                        button: MouseButton::Left,
-                        ..
-                    } = &event
+                    // A module reserves only its declared popup button.
+                    if let InputEvent::MousePress { button, .. } = &event
+                        && match self.modules.iter().find(|m| m.id() == module_id) {
+                            Some(module) => {
+                                module.popup_button() == *button
+                                    && module.popup_accepts_point(pt, *bounds)
+                            }
+                            None => {
+                                self.popup.active_module.as_deref() == Some(module_id.as_str())
+                                    && self.popup.trigger_button == *button
+                            }
+                        }
                     {
                         let has_popup = self
                             .modules
@@ -388,8 +410,14 @@ impl Panel {
                             .find(|m| m.id() == module_id.as_str())
                             .and_then(|m| m.popup_group())
                             .map(str::to_owned);
-                        if self.popup.active_module.as_deref() == Some(module_id.as_str())
-                            || (group.is_some() && self.popup.active_group == group)
+                        let retarget = self
+                            .modules
+                            .iter()
+                            .find(|m| m.id() == module_id)
+                            .is_some_and(|module| module.popup_can_retarget());
+                        if !retarget
+                            && (self.popup.active_module.as_deref() == Some(module_id.as_str())
+                                || (group.is_some() && self.popup.active_group == group))
                         {
                             // Toggling off must not ask the module to re-create content.
                             self.popup.close();
@@ -401,7 +429,7 @@ impl Panel {
                                 .modules
                                 .iter()
                                 .find(|m| m.id() == module_id.as_str())
-                                .and_then(|m| m.grouped_popup_content(&self.modules))
+                                .and_then(|m| m.grouped_popup_at(&self.modules, pt, *bounds))
                             else {
                                 tracing::warn!(
                                     "Module '{}' advertises a popup but returned no content",
@@ -409,8 +437,19 @@ impl Panel {
                                 );
                                 return InputResult::None;
                             };
-                            self.popup.open(module_id.clone(), content);
+                            if retarget
+                                && (self.popup.active_module.as_deref() == Some(module_id.as_str())
+                                    || (group.is_some() && self.popup.active_group == group))
+                                && content.view_key().is_some()
+                                && content.view_key() == self.popup.view_key()
+                            {
+                                self.popup.close();
+                                self.dirty = true;
+                                return InputResult::ClosePopup;
+                            }
+                            self.popup.replace_content(module_id.clone(), content);
                             self.popup.active_group = group;
+                            self.popup.trigger_button = *button;
                             self.dirty = true;
                             return InputResult::OpenPopup {
                                 module_id: module_id.clone(),
@@ -434,9 +473,6 @@ impl Panel {
                         }
                     }
                 }
-            }
-            if !hit_any && matches!(&event, InputEvent::MouseMove { .. }) {
-                self.hovered_module = None;
             }
         }
 
@@ -494,12 +530,54 @@ impl Panel {
     /// Notify the panel that the cursor left its surface.
     pub fn on_cursor_leave(&mut self) {
         self.auto_hide.on_cursor_leave();
-        self.hovered_module = None;
-        self.dirty |= self.cursor_position.take().is_some() && self.edge == Edge::Top;
+        self.clear_hovered_module();
+        self.dirty |= self.cursor_position.take().is_some();
         // Reset dock magnification
         if self.layout.update_cursor(None) {
             self.dirty = true;
         }
+    }
+
+    fn clear_hovered_module(&mut self) {
+        if let Some(id) = self.hovered_module.take()
+            && let Some(module) = self.modules.iter_mut().find(|m| m.id() == id)
+        {
+            self.dirty |= module.pointer_left();
+        }
+        self.hover_since = None;
+        if self.popup.is_hover_preview {
+            self.popup.close();
+        }
+    }
+
+    /// Open a noninteractive preview only after dwelling on one module.
+    pub fn open_hover_preview(&mut self, now: Instant) -> Option<InputResult> {
+        if self.popup.active_module.is_some()
+            || now.saturating_duration_since(self.hover_since?) < Duration::from_millis(500)
+        {
+            return None;
+        }
+        let id = self.hovered_module.as_ref()?;
+        let module = self.modules.iter().find(|m| m.id() == id)?;
+        let bounds = self
+            .last_layout
+            .as_ref()?
+            .module_bounds
+            .iter()
+            .find(|(key, _)| key == id)?
+            .1;
+        if !bounds.contains(self.cursor_position?) {
+            return None;
+        }
+        let content = module.hover_preview()?;
+        self.hover_since = None;
+        self.popup.open(id.clone(), content);
+        self.popup.is_hover_preview = true;
+        self.dirty = true;
+        Some(InputResult::OpenPopup {
+            module_id: id.clone(),
+            module_bounds: bounds,
+        })
     }
 
     // ── Auto-Hide ─────────────────────────────────────────
@@ -539,7 +617,7 @@ impl Panel {
 
     fn hover_bounds(&self, layout: &LayoutResult, cursor: Option<Point>) -> Option<Rect> {
         let cursor = cursor?;
-        if self.edge != Edge::Top || !matches!(self.layout, LayoutEngine::Horizontal(_)) {
+        if !matches!(self.layout, LayoutEngine::Horizontal(_)) {
             return None;
         }
         let mut center: Option<Rect> = None;
@@ -547,7 +625,7 @@ impl Panel {
             if r.width <= 0. || r.height <= 0. {
                 continue;
             }
-            if self.groups.center.contains(id) {
+            if self.edge == Edge::Top && self.groups.center.contains(id) {
                 center = Some(match center {
                     None => *r,
                     Some(c) => {
@@ -562,6 +640,14 @@ impl Panel {
                     }
                 });
             } else if r.contains(cursor) {
+                if self
+                    .modules
+                    .iter()
+                    .find(|m| m.id() == id)
+                    .is_some_and(|m| m.paints_own_hover())
+                {
+                    return None;
+                }
                 if self.square_side_cells {
                     let spread = 2.0_f32.min(self.style.module_gap / 2.).max(0.);
                     let x = (r.x - spread).max(0.);
@@ -773,13 +859,15 @@ impl ModuleSizeProvider for ModuleSizeAdapter<'_> {
             .iter()
             .find(|m| m.id() == module_id)
             .map(|m| {
-                if self.2.is_some_and(|groups| {
-                    groups
-                        .start
-                        .iter()
-                        .chain(&groups.end)
-                        .any(|id| id == module_id)
-                }) {
+                if !m.prefers_natural_side_width()
+                    && self.2.is_some_and(|groups| {
+                        groups
+                            .start
+                            .iter()
+                            .chain(&groups.end)
+                            .any(|id| id == module_id)
+                    })
+                {
                     Size::new(self.1.icon_slot_size, self.1.icon_slot_size)
                 } else {
                     m.desired_size(self.1)
@@ -929,8 +1017,38 @@ fn muted_color(color: Color, neutral: u8, alpha: u8) -> Color {
 /// RGBA colour palette for a panel.
 ///
 /// Each colour is stored as `[r, g, b, a]` bytes (0–255).
+/// Colors of native drawers and cards. Kept separate from the bar style.
+#[derive(Debug, Copy, Clone)]
+pub struct DrawerColors {
+    pub background: Color,
+    pub surface: Color,
+    pub foreground: Color,
+    pub accent: Color,
+    pub emphasis: Color,
+    pub muted: Color,
+    pub selection: Color,
+    pub separator: Color,
+}
+
+impl Default for DrawerColors {
+    // Standalone HyprDeck, when the HyprCube data package is unavailable.
+    fn default() -> Self {
+        Self {
+            background: [11, 21, 43, 255],
+            surface: [29, 42, 66, 255],
+            foreground: [229, 239, 255, 255],
+            accent: [106, 222, 250, 255],
+            emphasis: [68, 228, 255, 255],
+            muted: [157, 175, 203, 255],
+            selection: [39, 74, 99, 255],
+            separator: [87, 143, 172, 255],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ColorPalette {
+    pub drawer: DrawerColors,
     pub background: [u8; 4],
     pub foreground: [u8; 4],
     pub accent: [u8; 4],
@@ -1119,6 +1237,10 @@ mod tests {
             true
         }
 
+        fn hover_preview(&self) -> Option<Box<dyn PopupContent>> {
+            Some(Box::new(TestPopupContent))
+        }
+
         fn popup_content(&self) -> Option<Box<dyn PopupContent>> {
             Some(Box::new(TestPopupContent))
         }
@@ -1127,6 +1249,7 @@ mod tests {
     fn test_style() -> ResolvedStyle {
         ResolvedStyle {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 230],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],
@@ -1487,6 +1610,172 @@ mod tests {
             button: MouseButton::Left,
         });
         assert!(matches!(result, InputResult::None));
+    }
+
+    #[test]
+    fn bottom_hover_preview_waits_and_click_still_opens_the_real_menu() {
+        let mut panel = Panel::new(
+            Edge::Bottom,
+            test_style(),
+            AutoHideMode::Disabled,
+            LayoutEngine::Horizontal(HorizontalLayout::new()),
+            ModuleGroups {
+                start: vec!["popup".into()],
+                ..Default::default()
+            },
+            400,
+            32,
+        );
+        panel.set_modules(vec![Box::new(TestPopupModule)]);
+        panel.frame(&DisplayGeometry {
+            bounds: Rect::new(0., 0., 400., 32.),
+            usable_region: None,
+            edge_path: None,
+        });
+        let at = panel.last_layout.as_ref().unwrap().module_bounds[0]
+            .1
+            .center();
+        panel.handle_input(InputEvent::MouseMove { x: at.x, y: at.y });
+        assert!(
+            panel
+                .open_hover_preview(Instant::now() + Duration::from_millis(200))
+                .is_none()
+        );
+        assert!(matches!(
+            panel.open_hover_preview(Instant::now() + Duration::from_millis(550)),
+            Some(InputResult::OpenPopup { .. })
+        ));
+        assert!(panel.popup.is_hover_preview);
+        assert!(matches!(
+            panel.handle_input(InputEvent::MousePress {
+                x: at.x,
+                y: at.y,
+                button: MouseButton::Left
+            }),
+            InputResult::OpenPopup { .. }
+        ));
+        assert!(!panel.popup.is_hover_preview);
+        panel.popup.close();
+        panel.on_cursor_leave();
+        assert!(
+            panel
+                .open_hover_preview(Instant::now() + Duration::from_secs(1))
+                .is_none()
+        );
+    }
+
+    struct NestedPopupModule {
+        id: &'static str,
+        retarget: bool,
+    }
+    impl PanelModule for NestedPopupModule {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn desired_size(&self, _: &ThemeContext) -> Size {
+            Size::new(60., 32.)
+        }
+        fn update(&mut self, _: &UpdateContext<'_>) -> bool {
+            false
+        }
+        fn render(&self, _: &mut Pixmap, _: &ThemeContext, _: Rect) {}
+        fn handle_event(&mut self, _: &InputEvent, _: Rect) -> EventResult {
+            EventResult::Ignored
+        }
+        fn config_schema(&self) -> ModuleConfigSchema {
+            ModuleConfigSchema {
+                module_id: self.id.into(),
+                fields: vec![],
+            }
+        }
+        fn has_popup(&self) -> bool {
+            true
+        }
+        fn popup_group(&self) -> Option<&str> {
+            Some("shared")
+        }
+        fn popup_can_retarget(&self) -> bool {
+            self.retarget
+        }
+        fn popup_accepts_point(&self, pt: Point, rect: Rect) -> bool {
+            !self.retarget || pt.x > rect.x + 8.
+        }
+        fn grouped_popup_at(
+            &self,
+            _: &[Box<dyn PanelModule>],
+            pt: Point,
+            rect: Rect,
+        ) -> Option<Box<dyn PopupContent>> {
+            assert!(self.popup_accepts_point(pt, rect));
+            Some(Box::new(TestPopupContent))
+        }
+    }
+
+    #[test]
+    fn composite_trigger_retargets_group_but_separator_and_standard_toggle_keep_semantics() {
+        let mut panel = Panel::new(
+            Edge::Top,
+            test_style(),
+            AutoHideMode::Disabled,
+            LayoutEngine::Horizontal(HorizontalLayout::new()),
+            ModuleGroups {
+                end: vec!["subtargets".into(), "regular".into()],
+                ..Default::default()
+            },
+            400,
+            32,
+        );
+        panel.set_modules(vec![
+            Box::new(NestedPopupModule {
+                id: "subtargets",
+                retarget: true,
+            }),
+            Box::new(NestedPopupModule {
+                id: "regular",
+                retarget: false,
+            }),
+        ]);
+        panel.frame(&DisplayGeometry {
+            bounds: Rect::new(0., 0., 400., 32.),
+            usable_region: None,
+            edge_path: None,
+        });
+        let get = |id| {
+            panel
+                .last_layout
+                .as_ref()
+                .unwrap()
+                .module_bounds
+                .iter()
+                .find(|(key, _)| key == id)
+                .unwrap()
+                .1
+        };
+        let tray = get("subtargets");
+        let regular = get("regular");
+        let mut press = |x, y| {
+            panel.handle_input(InputEvent::MousePress {
+                x,
+                y,
+                button: MouseButton::Left,
+            })
+        };
+        assert!(matches!(
+            press(tray.x + 3., tray.center().y),
+            InputResult::None
+        ));
+        assert!(matches!(
+            press(tray.x + 14., tray.center().y),
+            InputResult::OpenPopup { .. }
+        ));
+        assert!(matches!(
+            press(tray.x + 41., tray.center().y),
+            InputResult::OpenPopup { .. }
+        ));
+        assert!(matches!(
+            press(regular.center().x, regular.center().y),
+            InputResult::ClosePopup
+        ));
     }
 
     #[test]

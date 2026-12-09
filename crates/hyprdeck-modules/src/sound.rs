@@ -1027,6 +1027,34 @@ impl PopupContent for SoundPopup {
 }
 
 impl SoundPopup {
+    pub(crate) fn focus_volume(&self) -> Option<(u32, bool)> {
+        self.compact_available()
+            .then_some((self.state.volume_percent, self.state.muted))
+    }
+
+    pub(crate) fn focus_output(&self) -> Option<&str> {
+        self.compact_available()
+            .then(|| {
+                self.state
+                    .outputs
+                    .iter()
+                    .find(|device| device.name == self.state.sink_name)
+                    .map_or(self.state.sink_name.as_str(), |device| {
+                        if device.description.is_empty() {
+                            &device.name
+                        } else {
+                            &device.description
+                        }
+                    })
+            })
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(crate) fn focus_microphone(&self) -> Option<(u32, bool)> {
+        let microphone = self.state.default_input.as_ref()?;
+        Some((microphone.volume_percent, microphone.muted))
+    }
+
     pub(crate) fn compact_available(&self) -> bool {
         !self.state.backend_name.is_empty()
     }
@@ -1037,19 +1065,19 @@ impl SoundPopup {
         theme: &ThemeContext,
         icon: Rect,
         slider: Rect,
-        label: Rect,
+        label: Option<Rect>,
     ) {
         let ready = self.compact_available();
         let muted = !ready || self.state.muted;
         let accent = if ready {
-            [106, 222, 250, 255]
+            theme.colors.drawer.accent
         } else {
-            [138, 151, 173, 255]
+            theme.colors.drawer.muted
         };
         render_utils::draw_speaker_icon(canvas, icon, accent, self.state.volume_percent, muted);
         let center = slider.y + slider.height * 0.5;
         let track = Rect::new(slider.x, center - 2.5, slider.width, 5.);
-        render_utils::fill_rounded_rect(canvas, track, [69, 85, 110, 255], 2.5);
+        render_utils::fill_rounded_rect(canvas, track, theme.colors.drawer.separator, 2.5);
         if ready {
             let frac = (self.slider_value / 1.5).clamp(0., 1.);
             render_utils::fill_rounded_rect(
@@ -1072,7 +1100,16 @@ impl SoundPopup {
         } else {
             format!("{}%", self.state.volume_percent)
         };
-        render_utils::draw_text_centered(canvas, &value, label, &theme.fonts.family, 12., accent);
+        if let Some(label) = label {
+            render_utils::draw_text_centered(
+                canvas,
+                &value,
+                label,
+                &theme.fonts.family,
+                12.,
+                accent,
+            );
+        }
     }
 
     pub(crate) fn handle_compact(

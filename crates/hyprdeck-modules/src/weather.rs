@@ -341,6 +341,7 @@ mod tests {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         let theme = ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [0; 4],
                 foreground: [255; 4],
                 accent: [0; 4],

@@ -1,6 +1,16 @@
 # Themes
 
-The selected `theme` is resolved first from `$XDG_CONFIG_HOME/hyprdeck/themes/<name>/theme.toml`; if `XDG_CONFIG_HOME` is unset, that base is `$HOME/.config`. If no user file exists, HyprDeck uses the embedded shipped theme of that name. Shipped names are `gnome_classic`, `gnome_left`, `macos_dock`, `win7`, and `winxp`.
+Vexa (`vexa`) is HyprDeck’s default two-panel theme.
+
+The selected `theme` is resolved first from `$XDG_CONFIG_HOME/hyprdeck/themes/<name>/theme.toml`; if `XDG_CONFIG_HOME` is unset, that base is `$HOME/.config`. If no user file exists, HyprDeck uses the embedded shipped theme of that name. Shipped names are `vexa`, `gnome_left`, `macos_dock`, `win7`, and `winxp`.
+
+An existing `theme = "gnome_classic"` profile uses Vexa unless there is a
+user theme file with that ID. The profile is kept as written. To migrate
+the profile explicitly, set `theme = "vexa"`.
+
+Valid user themes also appear in the configuration editor. A malformed
+user theme is omitted from the choices and is reported when selected in a
+profile.
 
 A theme needs `name`, `description`, and one or more `[[panels]]`:
 
@@ -66,4 +76,19 @@ Dock panels require `[panels.dock]` with all of `icon_base_size`, `icon_max_scal
 
 Per-panel color definitions belong below `panels.module_styles`. The schema accepts `window_list`, `workspaces`, and `menu_button`. `window_list` resolves `active_background`, `active_foreground`, `inactive_background`, and `inactive_foreground`. `workspaces` also accepts `remote_background`, `remote_foreground`, `remote_urgent_background`, and `remote_urgent_foreground`. Remote styles are used for workspaces assigned to another output; the urgent remote style is deliberately muted so multi-monitor panels indicate where attention is needed without duplicating a bright alert. Missing values derive from the panel palette. `menu_button` accepts `background` and `foreground` in TOML, but the current style resolver does not apply that table.
 
-Copy a shipped `themes/<name>/theme.toml` into the user-theme path to customize it. Restart HyprDeck after changes; themes are read at startup only.
+Copy a shipped `themes/<name>/theme.toml` into the user-theme path to customize it. Launch HyprDeck again after changes to reload the running instance.
+
+## Shared HyprCube palette
+
+Shipped themes read the six semantic colors in `$XDG_CONFIG_HOME/hypr/hyprcube-palette.toml` on launch or reload. Version 1 and unversioned legacy files are accepted. Background, foreground, accent, urgent, and overlay (separator) map onto the base theme. User theme files, module-specific colors and explicit configuration overrides retain precedence. Missing, unsupported or malformed palettes leave the shipped theme in effect.
+
+The default Vexa theme inherits separate bar and drawer roles from HyprCube. The installed HyprCube preset supplies the fallback for missing or invalid shared files. SpaceTime, Run, Workspaces, Notifications and Quick Controls share their drawer surfaces and accents. Agent receipts, urgency and chart series retain their identifying colors.
+
+## Vexa Midnight for HyprSaver
+
+`hyprdeck --export-palette vexa-midnight` reads the selected theme and the
+current HyprCube palette on demand. With Vexa active, it exports four gradient
+stops for the panel background, drawer background, accent, and foreground.
+The saved Appearance colors take precedence over the installed Vexa preset.
+The command can run without Wayland or a running panel. Missing colors or
+a different theme give an empty response.

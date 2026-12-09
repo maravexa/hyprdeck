@@ -22,11 +22,6 @@ const HEADER: f32 = 102.;
 const MARGIN: f32 = 12.;
 const ROW: f32 = 54.;
 const GAP: f32 = 5.;
-const BG: [u8; 4] = [11, 21, 43, 235];
-const CARD: [u8; 4] = [29, 42, 66, 235];
-const TEXT: [u8; 4] = [229, 239, 255, 255];
-const MUTED: [u8; 4] = [158, 180, 209, 255];
-const CYAN: [u8; 4] = [106, 222, 250, 255];
 
 #[derive(Debug)]
 struct App {
@@ -466,7 +461,7 @@ impl RunDrawer {
         PopupEventResult::Handled
     }
 
-    fn draw_icon(&self, canvas: &mut Pixmap, app: &App, bounds: Rect) {
+    fn draw_icon(&self, theme: &ThemeContext, canvas: &mut Pixmap, app: &App, bounds: Rect) {
         if let Some(Some(icon)) = self.icons.borrow().get(&app.icon) {
             draw::draw_image(canvas, icon, bounds, 1.);
             return;
@@ -479,7 +474,7 @@ impl RunDrawer {
         {
             self.pending.borrow_mut().insert(app.icon.clone());
         }
-        draw::draw_menu_icon(canvas, bounds, MUTED);
+        draw::draw_menu_icon(canvas, bounds, theme.colors.drawer.muted);
     }
 }
 
@@ -493,7 +488,11 @@ impl PopupContent for RunDrawer {
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        draw::fill_rect(canvas, bounds, BG);
+        draw::fill_rect(
+            canvas,
+            bounds,
+            crate::render_utils::dim_color(theme.colors.drawer.background, 235. / 255.),
+        );
         let font = &theme.fonts.family;
         draw::draw_text(
             canvas,
@@ -501,7 +500,7 @@ impl PopupContent for RunDrawer {
             Rect::new(bounds.x + 16., bounds.y + 8., bounds.width - 32., 32.),
             font,
             22.,
-            TEXT,
+            theme.colors.drawer.foreground,
         );
         let field = Rect::new(
             bounds.x + MARGIN,
@@ -509,13 +508,13 @@ impl PopupContent for RunDrawer {
             (bounds.width - 2. * MARGIN).max(1.),
             40.,
         );
-        draw::fill_rounded_rect(canvas, field, [19, 32, 57, 255], 6.);
-        draw::stroke_rounded_rect(canvas, field, CYAN, 6., 1.);
+        draw::fill_rounded_rect(canvas, field, theme.colors.drawer.background, 6.);
+        draw::stroke_rounded_rect(canvas, field, theme.colors.drawer.accent, 6., 1.);
         let field_content = field.inset(0., 12., 0., 12.);
         let (input, color) = if self.query.is_empty() {
-            ("Search installed apps…", MUTED)
+            ("Search installed apps…", theme.colors.drawer.muted)
         } else {
-            (self.query.as_str(), TEXT)
+            (self.query.as_str(), theme.colors.drawer.foreground)
         };
         draw::draw_text_ellipsis(canvas, input, field_content, font, 15., color);
         self.visible.set(Self::visible_rows(bounds));
@@ -533,7 +532,7 @@ impl PopupContent for RunDrawer {
                 Rect::new(bounds.x + 18., bounds.y + HEADER, bounds.width - 36., 28.),
                 font,
                 14.,
-                MUTED,
+                theme.colors.drawer.muted,
             );
         }
         for i in 0..self.visible.get() {
@@ -546,17 +545,24 @@ impl PopupContent for RunDrawer {
             draw::fill_rounded_rect(
                 canvas,
                 row,
-                if self.pointer == Some(visible) || self.selection == visible {
-                    [36, 64, 87, 255]
+                if self.selection == visible {
+                    theme.colors.drawer.selection
                 } else {
-                    CARD
+                    crate::render_utils::dim_color(theme.colors.drawer.surface, 235. / 255.)
                 },
                 5.,
             );
-            if self.selection == visible {
-                draw::stroke_rounded_rect(canvas, row, CYAN, 5., 1.);
+            if self.pointer == Some(visible) {
+                draw::paint_hover(canvas, row, theme, 5.);
+            } else if self.selection == visible {
+                draw::stroke_rounded_rect(canvas, row, theme.colors.drawer.accent, 5., 1.);
             }
-            self.draw_icon(canvas, app, Rect::new(row.x + 10., row.y + 11., 32., 32.));
+            self.draw_icon(
+                theme,
+                canvas,
+                app,
+                Rect::new(row.x + 10., row.y + 11., 32., 32.),
+            );
             let x = row.x + 54.;
             let w = (row.width - 64.).max(1.);
             if app.description.is_empty() {
@@ -566,7 +572,7 @@ impl PopupContent for RunDrawer {
                     Rect::new(x, row.y, w, ROW),
                     font,
                     15.,
-                    TEXT,
+                    theme.colors.drawer.foreground,
                 );
             } else {
                 draw::draw_text_ellipsis(
@@ -575,7 +581,7 @@ impl PopupContent for RunDrawer {
                     Rect::new(x, row.y + 6., w, 21.),
                     font,
                     15.,
-                    TEXT,
+                    theme.colors.drawer.foreground,
                 );
                 draw::draw_text_ellipsis(
                     canvas,
@@ -583,7 +589,7 @@ impl PopupContent for RunDrawer {
                     Rect::new(x, row.y + 27., w, 18.),
                     font,
                     12.,
-                    MUTED,
+                    theme.colors.drawer.muted,
                 );
             }
         }

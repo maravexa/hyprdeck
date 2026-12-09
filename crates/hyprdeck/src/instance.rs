@@ -73,6 +73,7 @@ const WINDOW_OFFER: &str = "offer-window ";
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum DrawerCommand {
     ToggleRun,
+    ToggleDaemons,
     NextWindow,
     PreviousWindow,
     CommitWindow,
@@ -82,6 +83,7 @@ impl DrawerCommand {
     fn token(self) -> &'static str {
         match self {
             Self::ToggleRun => "run",
+            Self::ToggleDaemons => "daemons",
             Self::NextWindow => "next",
             Self::PreviousWindow => "previous",
             Self::CommitWindow => "commit",
@@ -91,6 +93,7 @@ impl DrawerCommand {
     fn parse(token: &str) -> Option<Self> {
         match token {
             "run" => Some(Self::ToggleRun),
+            "daemons" => Some(Self::ToggleDaemons),
             "next" => Some(Self::NextWindow),
             "previous" => Some(Self::PreviousWindow),
             "commit" => Some(Self::CommitWindow),

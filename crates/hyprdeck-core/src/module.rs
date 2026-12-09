@@ -5,7 +5,7 @@ use tiny_skia::Pixmap;
 pub use hyprdeck_config::{ConfigField, ConfigFieldType, ModuleConfigSchema};
 
 use crate::action::Action;
-use crate::geometry::{Rect, Size};
+use crate::geometry::{Point, Rect, Size};
 use crate::ipc::event::HyprState;
 use crate::panel::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
 
@@ -195,6 +195,31 @@ pub trait PanelModule: Send {
         false
     }
 
+    /// Mouse button reserved for opening the module popup.
+    fn popup_button(&self) -> MouseButton {
+        MouseButton::Left
+    }
+
+    /// Read-only preview shown after the pointer pauses over the widget.
+    fn hover_preview(&self) -> Option<Box<dyn crate::popup::PopupContent>> {
+        None
+    }
+
+    /// Lists paint hover on the individual row or button, not the whole widget.
+    fn paints_own_hover(&self) -> bool {
+        false
+    }
+
+    /// Clear pointer-only state when moving out of this widget.
+    fn pointer_left(&mut self) -> bool {
+        false
+    }
+
+    /// Allow composite side widgets to reserve their measured width instead of a single square.
+    fn prefers_natural_side_width(&self) -> bool {
+        false
+    }
+
     /// Prefer centering this widget instead of the midpoint of its whole group.
     fn anchors_center_group(&self) -> bool {
         false
@@ -219,6 +244,26 @@ pub trait PanelModule: Send {
         _id: &str,
     ) -> Option<Box<dyn crate::popup::PopupContent>> {
         None
+    }
+
+    /// Reject noninteractive subregions such as the leading tray divider.
+    fn popup_accepts_point(&self, _point: Point, _bounds: Rect) -> bool {
+        true
+    }
+
+    /// Composite launchers may replace the current shared popup at a new subsection.
+    fn popup_can_retarget(&self) -> bool {
+        false
+    }
+
+    /// Optional pointer-specific builder, defaulting to the normal group builder.
+    fn grouped_popup_at(
+        &self,
+        modules: &[Box<dyn PanelModule>],
+        _point: Point,
+        _bounds: Rect,
+    ) -> Option<Box<dyn crate::popup::PopupContent>> {
+        self.grouped_popup_content(modules)
     }
 
     /// Build a popup from the current live sibling widgets when needed.

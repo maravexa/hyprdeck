@@ -70,10 +70,11 @@ between differently scaled outputs does not change the logical dimensions of a d
 
 Luna (Moon) and Sol (Sun) share the location selected at the top of the
 SpaceTime Details drawer with Clock and Calendar. Each card shows geometric
-elevation and a matching up or down triangle. Luna's heading shows lunar
-illumination; Sol's shows the next sunrise or sunset. Below are a horizon
-dial and an elevation chart for the chosen place's civil day, with rise
-and set shown in that time zone. Click a sky card to expand its bearing
+elevation and a matching up or down triangle in its title. Luna's title
+shows illumination and phase; Sol's shows the countdown to the next sunrise
+or sunset. The Sun and Moon advance clockwise with a trail that fades from solid to dashes to dots. The
+separate elevation chart follows the chosen place's civil day. Rise and Set
+show local times as overlays and leave the width of the chart unchanged. Click a sky card to expand its bearing
 and visibility notes. Sol also shows daylight duration and solar noon.
 UV is not inferred from elevation: it requires a separate weather data source.
 

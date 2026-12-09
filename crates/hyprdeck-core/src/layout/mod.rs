@@ -249,20 +249,69 @@ pub fn linear_layout(
     if !groups.center.is_empty() {
         let available_main = panel_main_extent - pad_main_start - pad_main_end;
         let midpoint = pad_main_start + available_main / 2.0;
-        let mut before_widget = 0.;
-        let mut center_offset = center_extent / 2.;
-        for id in &groups.center {
+        let extent_of = |id: &str| {
             let size = sizes.desired_size(id);
-            let extent = match axis {
+            match axis {
                 Axis::Horizontal => size.width,
                 Axis::Vertical => size.height,
-            };
-            if sizes.anchors_center_group(id) {
-                center_offset = before_widget + extent / 2.;
-                break;
             }
-            before_widget += extent + inter_module_gap;
+        };
+        if let Some(anchor) = groups
+            .center
+            .iter()
+            .position(|id| sizes.anchors_center_group(id))
+        {
+            let anchor_extent = extent_of(&groups.center[anchor]);
+            // The clock is centered on the actual panel, not in the padded
+            // remaining space or on the midpoint of the asymmetric cluster.
+            let anchor_start = panel_main_extent / 2. - anchor_extent / 2.;
+            let left_limit = if groups.start.is_empty() {
+                pad_main_start
+            } else {
+                start_end + 8.
+            };
+            let right_limit = if groups.end.is_empty() {
+                panel_main_extent - pad_main_end
+            } else {
+                end_cursor - 8.
+            };
+            if anchor_start >= left_limit && anchor_start + anchor_extent <= right_limit {
+                let mut left = anchor_start;
+                let mut right = anchor_start + anchor_extent;
+                let mut from = anchor;
+                let mut to = anchor + 1;
+                // On a very narrow output drop the outside items first
+                // rather than displacing the clock or overlapping controls.
+                while from > 0 {
+                    let next = left - inter_module_gap - extent_of(&groups.center[from - 1]);
+                    if next < left_limit {
+                        break;
+                    }
+                    left = next;
+                    from -= 1;
+                }
+                while to < groups.center.len() {
+                    let next = right + inter_module_gap + extent_of(&groups.center[to]);
+                    if next > right_limit {
+                        break;
+                    }
+                    right = next;
+                    to += 1;
+                }
+                place_group(
+                    &groups.center[from..to],
+                    sizes,
+                    axis,
+                    left,
+                    pad_cross_start,
+                    module_cross,
+                    inter_module_gap,
+                    &mut result,
+                );
+                return result;
+            }
         }
+        let center_offset = center_extent / 2.;
         let mut center_start = midpoint - center_offset;
 
         // Collision avoidance with start and end groups.
@@ -331,6 +380,57 @@ mod tests {
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
+        }
+    }
+
+    #[test]
+    fn physical_anchor_does_not_shift_with_unequal_padding_or_flank_widths() {
+        struct Anchored(FixedSizes);
+        impl ModuleSizeProvider for Anchored {
+            fn desired_size(&self, id: &str) -> Size {
+                self.0.desired_size(id)
+            }
+            fn anchors_center_group(&self, id: &str) -> bool {
+                id == "clock"
+            }
+        }
+        let groups = ModuleGroups {
+            start: vec!["left".into()],
+            end: vec!["right".into()],
+            center: ["weather", "luna", "clock", "date"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        };
+        for weather in [28., 70., 105.] {
+            let result = linear_layout(
+                Axis::Horizontal,
+                &groups,
+                &Anchored(FixedSizes(vec![
+                    ("left", 24.),
+                    ("right", 31.),
+                    ("weather", weather),
+                    ("luna", 20.),
+                    ("clock", 52.),
+                    ("date", 64.),
+                ])),
+                300.,
+                34.,
+                &Padding {
+                    left: 9.,
+                    right: 3.,
+                    ..no_padding()
+                },
+                &no_separator(),
+                7.,
+            );
+            let rect = |id| result.iter().find(|(k, _)| k == id).map(|(_, r)| *r);
+            assert_eq!(rect("clock").unwrap().center().x, 150.);
+            assert_eq!(rect("luna").unwrap().x + 20. + 7., rect("clock").unwrap().x);
+            assert_eq!(rect("date").unwrap().x, rect("clock").unwrap().x + 52. + 7.);
+            if weather >= 70. {
+                assert!(rect("weather").is_none());
+            }
         }
     }
 

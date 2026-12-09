@@ -244,12 +244,12 @@ impl App {
             .collect();
 
         let factory = self.module_factory;
-        let group_time_details = self.config.theme == "gnome_classic"
+        let group_time_details = self.config.theme == "vexa"
             && panel_def.edge == Edge::Top
             && ["calendar", "clock", "lunar"]
                 .iter()
                 .all(|id| panel_def.modules_center.iter().any(|member| member == id));
-        let navigation_bar = self.config.theme == "gnome_classic" && panel_def.edge == Edge::Top;
+        let navigation_bar = self.config.theme == "vexa" && panel_def.edge == Edge::Top;
         panel.square_side_cells = navigation_bar;
         let modules: Vec<Box<dyn PanelModule>> = all_ids
             .iter()
@@ -289,13 +289,36 @@ impl App {
                     config
                 };
                 let config = if group_time_details
-                    && matches!(id.as_str(), "calendar" | "clock" | "lunar")
+                    && matches!(id.as_str(), "calendar" | "clock" | "lunar" | "weather")
                 {
                     let mut table = match config {
                         toml::Value::Table(table) => table,
                         _ => toml::map::Map::new(),
                     };
+                    if id.as_str() == "weather" {
+                        if let Some(lunar) = self.config.module_config("lunar").cloned() {
+                            table.insert("_spacetime_location".into(), lunar);
+                        }
+                        table
+                            .entry("unit")
+                            .or_insert(toml::Value::String("fahrenheit".into()));
+                    }
+                    if let Some(focus) = self.config.module_config("time_details").cloned() {
+                        table.insert("_spacetime_focus".into(), focus);
+                    }
                     table.insert("_time_details_group".into(), toml::Value::Boolean(true));
+                    toml::Value::Table(table)
+                } else {
+                    config
+                };
+                let config = if id.as_str() == "workspace_drawer"
+                    && let Some(pins) = self
+                        .config
+                        .module_config("daemon_bar")
+                        .and_then(|value| value.get("apps"))
+                    && let Some(mut table) = config.as_table().cloned()
+                {
+                    table.entry("apps").or_insert_with(|| pins.clone());
                     toml::Value::Table(table)
                 } else {
                     config
@@ -463,6 +486,7 @@ pub fn resolve_style_from_theme(theme: &ThemeDefinition, config: &Config) -> Res
         .unwrap_or(0.9);
 
     let colors = ColorPalette {
+        drawer: style_def.and_then(|s| s.drawer).unwrap_or_default(),
         background,
         foreground,
         accent,

@@ -90,6 +90,41 @@ pub fn stroke_rounded_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius
     );
 }
 
+/// Shared hover treatment for sidebar rows and cards. Paint before the content.
+pub(crate) fn paint_hover(canvas: &mut Pixmap, bounds: Rect, theme: &ThemeContext, radius: f32) {
+    paint_hover_with_ink(canvas, bounds, theme.colors.drawer.accent, radius);
+}
+
+pub(crate) fn paint_hover_with_ink(canvas: &mut Pixmap, bounds: Rect, ink: Color, radius: f32) {
+    hyprdeck_core::render::paint_hover(canvas, bounds, ink, radius);
+}
+
+pub(crate) enum DetailCardState {
+    Resting,
+    Hovered,
+    DragTarget,
+}
+
+/// Shared framing for compact and expanded SpaceTime and Quick Controls cards.
+pub(crate) fn paint_detail_card(
+    canvas: &mut Pixmap,
+    bounds: Rect,
+    theme: &ThemeContext,
+    state: DetailCardState,
+) {
+    const RADIUS: f32 = 8.;
+    let colors = &theme.colors.drawer;
+    let fill = if matches!(state, DetailCardState::DragTarget) {
+        dim_color(colors.selection, 245. / 255.)
+    } else {
+        dim_color(colors.surface, 235. / 255.)
+    };
+    fill_rounded_rect(canvas, bounds, fill, RADIUS);
+    if matches!(state, DetailCardState::Hovered) {
+        paint_hover(canvas, bounds, theme, RADIUS);
+    }
+}
+
 /// Fill a rounded rectangle with an additional opacity multiplier.
 pub fn fill_rounded_rect_alpha(
     pixmap: &mut Pixmap,
@@ -267,6 +302,22 @@ pub fn draw_text_centered(
     })
 }
 
+// cosmic-text may substitute an unrelated bold face if the configured family
+// only ships regular. Prefer the closest weight of that same named family so
+// distinctive glyphs (such as the slashed zero) survive.
+fn centered_weight(fs: &FontSystem, font_family: &str, requested: Weight) -> Weight {
+    if requested != Weight::BOLD {
+        return requested;
+    }
+    let id = fs.db().query(&cosmic_text::fontdb::Query {
+        families: &[Family::Name(font_family)],
+        weight: requested,
+        ..Default::default()
+    });
+    id.and_then(|id| fs.db().face(id))
+        .map_or(requested, |face| face.weight)
+}
+
 /// Draw centered text with the font's bold weight, not a larger point size.
 pub fn draw_text_centered_bold(
     pixmap: &mut Pixmap,
@@ -277,6 +328,7 @@ pub fn draw_text_centered_bold(
     color: Color,
 ) -> f32 {
     with_font(|fs, sc| {
+        let weight = centered_weight(fs, font_family, Weight::BOLD);
         draw_text_impl(
             pixmap,
             text,
@@ -285,7 +337,7 @@ pub fn draw_text_centered_bold(
             font_size,
             color,
             TextAlign::Center,
-            Weight::BOLD,
+            weight,
             fs,
             sc,
         )
@@ -340,6 +392,7 @@ fn measure_text_line_weighted(
     weight: Weight,
 ) -> f32 {
     with_font(|fs, _| {
+        let weight = centered_weight(fs, font_family, weight);
         let line_height = (font_size * 1.2).ceil();
         let mut buffer = Buffer::new(fs, Metrics::new(font_size, line_height));
         buffer.set_text(
@@ -402,8 +455,37 @@ pub(crate) fn top_bar_glyph(slot: Rect, theme: &ThemeContext) -> Rect {
     )
 }
 
+/// The two top-bar trays share the same divider geometry and ink.
+pub(crate) fn status_divider_width(height: f32) -> f32 {
+    (height * 0.41).round().max(5.)
+}
+
+pub(crate) fn paint_status_divider(canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
+    let side = bounds.height;
+    let glyph = top_bar_glyph(Rect::new(bounds.x, bounds.y, side, side), theme);
+    let x = (bounds.x + status_divider_width(side) / 2.).floor();
+    let [r, g, b, a] = theme.colors.drawer.muted;
+    let gray = ((u16::from(r) * 54 + u16::from(g) * 183 + u16::from(b) * 19) / 256) as u8;
+    fill_rect(
+        canvas,
+        Rect::new(x, glyph.y, 1.5, glyph.height),
+        [gray, gray, gray, a],
+    );
+}
+
 /// Match the optical height of the adjacent pictograms with the cap/digit
 /// height of the bar font. The configured face still controls the letterforms.
+pub(crate) fn top_bar_readout_font(theme: &ThemeContext) -> (&str, f32) {
+    (
+        theme
+            .fonts
+            .bold_family
+            .as_deref()
+            .unwrap_or(&theme.fonts.family),
+        top_bar_readout_size(theme),
+    )
+}
+
 pub(crate) fn top_bar_readout_size(theme: &ThemeContext) -> f32 {
     let slot = Rect::new(0., 0., theme.icon_slot_size, theme.icon_slot_size);
     (top_bar_glyph(slot, theme).height * 1.40).min(theme.icon_slot_size * 0.86)
@@ -1026,6 +1108,27 @@ mod tests {
         assert_eq!(speaker_wave_count(32), 1);
         assert_eq!(speaker_wave_count(33), 2);
         assert_eq!(speaker_wave_count(150), 2);
+    }
+
+    #[test]
+    fn shared_hover_darkens_inside_and_keeps_the_rounded_ink_at_native_scales() {
+        for scale in [1u32, 2] {
+            let mut pm = Pixmap::new(30 * scale, 24 * scale).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
+            hyprdeck_core::popup::with_scale(scale as f32, || {
+                paint_hover_with_ink(
+                    &mut pm,
+                    Rect::new(3., 3., 24., 18.),
+                    [68, 228, 255, 255],
+                    5.,
+                );
+            });
+            let sample = |x, y| pm.pixel(x * scale, y * scale).unwrap();
+            assert_eq!(sample(0, 0).red(), 30);
+            assert_eq!(sample(3, 3).red(), 30, "rounded corner stays clear");
+            assert!(sample(12, 12).blue() < 90, "interior darkens");
+            assert!(sample(12, 3).blue() > 160, "top edge carries cyan ink");
+        }
     }
 
     #[test]

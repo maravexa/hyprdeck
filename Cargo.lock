@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "hyprdeck"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "hyprdeck-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "hyprdeck-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "cosmic-text",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "hyprdeck-modules"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "cosmic-text",
@@ -876,11 +876,12 @@ dependencies = [
  "toml",
  "tracing",
  "unicode-segmentation",
+ "zbus",
 ]
 
 [[package]]
 name = "hyprdeck-themes"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hyprdeck-core",
  "include_dir",

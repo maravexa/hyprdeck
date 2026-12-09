@@ -183,6 +183,25 @@ impl NotificationHistory {
             .cloned()
     }
 
+    /// Resolve a toast's exact sender generation, including a window discovered
+    /// after the layer surface was created. Never retarget a stale surface.
+    pub fn toast_open_target(
+        &self,
+        toast: &NotificationOpenTarget,
+    ) -> Option<NotificationOpenTarget> {
+        let state = self.0.lock().expect("notification history lock");
+        state
+            .active_keys
+            .get(&toast.id)
+            .and_then(|key| state.open_targets.get(key))
+            .filter(|live| {
+                live.sender == toast.sender
+                    && live.generation == toast.generation
+                    && (live.default_action || live.window.is_some())
+            })
+            .cloned()
+    }
+
     /// Install only a live lookup belonging to that exact notification revision.
     pub fn set_open_window(&self, resolved: NotificationOpenTarget) -> bool {
         let Some(window) = resolved.window else {
@@ -267,4 +286,44 @@ pub fn valid_desktop_entry(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+    use crate::{NotificationCenter, NotificationConfig, NotificationRequest};
+
+    #[test]
+    fn toast_lookup_uses_exact_generation_and_respects_dismissal() {
+        let history = NotificationHistory::default();
+        let mut center = NotificationCenter::with_history(history.clone());
+        let old = NotificationOpenTarget {
+            id: 9,
+            sender: ":1.9".into(),
+            generation: 1,
+            default_action: true,
+            window: None,
+        };
+        let request = |target: NotificationOpenTarget| NotificationRequest {
+            id: target.id,
+            app_name: "Test".into(),
+            app_icon: String::new(),
+            desktop_entry: String::new(),
+            summary: "Fixture".into(),
+            body: "A test toast".into(),
+            actions: Vec::new(),
+            expire_timeout_ms: 0,
+            open_target: Some(target),
+        };
+        let mut new = old.clone();
+        new.generation = 2;
+        let config = NotificationConfig::default();
+        center.notify(request(old.clone()), &config, std::time::Instant::now());
+        assert_eq!(history.toast_open_target(&old), Some(old.clone()));
+        center.notify(request(new.clone()), &config, std::time::Instant::now());
+        assert!(history.toast_open_target(&old).is_none());
+        assert_eq!(history.toast_open_target(&new), Some(new.clone()));
+        history.dismiss(history.snapshot().1[0].key);
+        assert!(history.toast_open_target(&new).is_none());
+    }
 }

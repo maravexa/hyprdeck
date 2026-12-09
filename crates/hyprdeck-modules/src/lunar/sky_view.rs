@@ -5,11 +5,11 @@ use super::{
 use hyprdeck_core::{Color, MouseButton, Point, popup::raster_transform};
 use tiny_skia::{FillRule, Paint, PathBuilder};
 
-fn elevation_point(center: Point, radius: f32, altitude: f64) -> Point {
-    let (sin, cos) = altitude.to_radians().sin_cos();
+fn clock_point(center: Point, radius: f32, degrees: f64) -> Point {
+    let (sin, cos) = degrees.to_radians().sin_cos();
     Point::new(
-        center.x + radius * cos as f32,
-        center.y - radius * sin as f32,
+        center.x + radius * sin as f32,
+        center.y - radius * cos as f32,
     )
 }
 
@@ -94,11 +94,20 @@ fn render_picker_button(pm: &mut Pixmap, t: &ThemeContext, b: Rect, o: &Observer
 }
 
 pub(crate) fn render_picker(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: &ObserverPicker) {
-    render_utils::fill_rounded_rect(pm, r, if o.open { CYAN } else { BLUE }, 5.);
+    render_utils::fill_rounded_rect(
+        pm,
+        r,
+        if o.open {
+            t.colors.drawer.accent
+        } else {
+            t.colors.drawer.separator
+        },
+        5.,
+    );
     render_utils::fill_rounded_rect(
         pm,
         Rect::new(r.x + 1., r.y + 1., r.width - 2., r.height - 2.),
-        MIDNIGHT,
+        t.colors.drawer.background,
         4.,
     );
     render_utils::draw_text_ellipsis(
@@ -107,7 +116,7 @@ pub(crate) fn render_picker(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: &Obse
         Rect::new(r.x + 7., r.y, r.width - 14., r.height),
         &t.fonts.family,
         12.,
-        WHITE,
+        t.colors.drawer.foreground,
     );
 }
 
@@ -115,15 +124,15 @@ pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: 
     if !o.open {
         return;
     }
-    render_utils::fill_rounded_rect(pm, r, BLUE, 6.);
+    render_utils::fill_rounded_rect(pm, r, t.colors.drawer.separator, 6.);
     render_utils::fill_rounded_rect(
         pm,
         Rect::new(r.x + 1., r.y + 1., r.width - 2., r.height - 2.),
-        MIDNIGHT,
+        t.colors.drawer.background,
         5.,
     );
     let input = picker_input(r);
-    render_utils::fill_rounded_rect(pm, input, CYAN, 4.);
+    render_utils::fill_rounded_rect(pm, input, t.colors.drawer.accent, 4.);
     render_utils::fill_rounded_rect(
         pm,
         Rect::new(
@@ -132,7 +141,7 @@ pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: 
             input.width - 2.,
             input.height - 2.,
         ),
-        [23, 45, 66, 255],
+        t.colors.drawer.surface,
         3.,
     );
     let prompt = if o.query.is_empty() {
@@ -146,14 +155,18 @@ pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: 
         Rect::new(input.x + 8., input.y, input.width - 16., input.height),
         &t.fonts.family,
         12.,
-        if o.query.is_empty() { GRAY } else { WHITE },
+        if o.query.is_empty() {
+            t.colors.drawer.muted
+        } else {
+            t.colors.drawer.foreground
+        },
     );
 
     for (i, option) in o.rows.iter().enumerate() {
         let row = picker_row(r, i);
         let selected = i == o.highlight;
         if selected {
-            render_utils::fill_rounded_rect(pm, row, [26, 55, 76, 255], 4.);
+            render_utils::fill_rounded_rect(pm, row, t.colors.drawer.selection, 4.);
         }
         render_utils::draw_text_ellipsis(
             pm,
@@ -161,7 +174,11 @@ pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: 
             Rect::new(row.x + 8., row.y, row.width - 16., row.height),
             &t.fonts.family,
             12.,
-            if selected { CYAN } else { WHITE },
+            if selected {
+                t.colors.drawer.accent
+            } else {
+                t.colors.drawer.foreground
+            },
         );
     }
     render_utils::draw_text_ellipsis(
@@ -175,16 +192,65 @@ pub(crate) fn render_picker_menu(pm: &mut Pixmap, t: &ThemeContext, r: Rect, o: 
         ),
         &t.fonts.family,
         10.,
-        GRAY,
+        t.colors.drawer.muted,
     );
 }
 
-fn elevation_diagram(pm: &mut Pixmap, c: Point, alt: f64, solar: bool, phase: f64) {
-    const R: f32 = 29.;
-    const GUIDE: f32 = 45.;
+/// Each span is measured backwards from the clockwise-moving body.
+fn orbit_dashes() -> impl Iterator<Item = (f64, f64)> {
+    std::iter::successors(Some(42.0_f64), |start| {
+        let (length, gap) = trail_spacing(*start);
+        let next = start + length + gap;
+        (next < 357.).then_some(next)
+    })
+    .map(|start| (start, trail_spacing(start).0))
+}
+
+fn trail_spacing(start: f64) -> (f64, f64) {
+    let t = ((start - 42.) / 106.).clamp(0., 1.);
+    let ease = t * t * (3. - 2. * t);
+    (9. - 8.2 * ease, 2.2 + 11.8 * ease)
+}
+
+fn orbit_trail(pm: &mut Pixmap, center: Point, radius: f32, pos: local_sky::Position) {
+    let behind = |distance: f64| clock_point(center, radius, pos.clock_degrees - distance);
+    let ink = |distance: f64| {
+        let a = (pos.clock_degrees - distance).rem_euclid(360.);
+        let above = if pos.crosses_horizon {
+            !(90. ..270.).contains(&a)
+        } else {
+            pos.alt >= 0.
+        };
+        let mut rgba = if above { CYAN } else { GRAY };
+        let t = (distance / 176.).clamp(0., 1.);
+        rgba[3] = (250. - 146. * t * t * (3. - 2. * t)).round() as u8;
+        rgba
+    };
+    let arc = |pm: &mut Pixmap, start: f64, length: f64| {
+        let pieces = (length / 2.).ceil().max(1.) as usize;
+        for i in 0..pieces {
+            let a = start + length * i as f64 / pieces as f64;
+            let b = start + length * (i + 1) as f64 / pieces as f64;
+            render_utils::draw_line(pm, behind(a), behind(b), ink((a + b) / 2.), 1.45);
+        }
+    };
+    arc(pm, 0., 39.8);
+    for (start, length) in orbit_dashes() {
+        if length < 2.0 {
+            render_utils::fill_circle(pm, behind(start), 0.85, ink(start));
+        } else {
+            arc(pm, start, length);
+        }
+    }
+}
+
+fn celestial_diagram(pm: &mut Pixmap, c: Point, pos: local_sky::Position, solar: bool, phase: f64) {
+    const R: f32 = 25.;
+    const GUIDE: f32 = 40.;
     let draw = |pm: &mut Pixmap, a: Point, b: Point, color: Color| {
         render_utils::draw_line(pm, a, b, color, 1.);
     };
+    orbit_trail(pm, c, GUIDE, pos);
     render_utils::fill_circle(pm, c, R + 1., CYAN);
     render_utils::fill_circle(pm, c, R, BLUE);
     let mut bottom = PathBuilder::new();
@@ -202,12 +268,12 @@ fn elevation_diagram(pm: &mut Pixmap, c: Point, alt: f64, solar: bool, phase: f6
     }
     draw(
         pm,
-        Point::new(c.x - R - 8., c.y),
-        Point::new(c.x + GUIDE + 12., c.y),
+        Point::new(c.x - GUIDE, c.y),
+        Point::new(c.x + GUIDE, c.y),
         CYAN,
     );
-    let tip = elevation_point(c, GUIDE, alt);
-    draw(pm, c, tip, if alt >= 0. { WHITE } else { GRAY });
+    let tip = clock_point(c, GUIDE, pos.clock_degrees);
+    draw(pm, c, tip, if pos.alt >= 0. { WHITE } else { GRAY });
     sky_marker(pm, tip, solar, phase);
 }
 
@@ -243,58 +309,60 @@ fn sky_marker(pm: &mut Pixmap, pt: Point, solar: bool, phase: f64) {
     }
 }
 
-const LABEL_WIDTH: f32 = 48.;
-const LABEL_HEIGHT: f32 = 17.;
-const SYMBOL_CLEARANCE: f32 = 11.;
-
-fn rects_touch(a: Rect, b: Rect, gap: f32) -> bool {
-    a.x < b.x + b.width + gap
-        && a.x + a.width + gap > b.x
-        && a.y < b.y + b.height + gap
-        && a.y + a.height + gap > b.y
+fn rect_overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
 
-/// Keep the time by its crossing if possible. Try the next vertical row
-/// before sliding it sideways, preserving its association with the arrow.
-fn crossing_label_rect(
-    anchor_x: f32,
-    rise: bool,
+fn trace_clear(rect: Rect, curve: &[Point], marker: Point) -> bool {
+    !rect_overlaps(rect, Rect::new(marker.x - 11., marker.y - 11., 22., 22.))
+        && !curve.windows(2).any(|pair| {
+            let [a, b] = [pair[0], pair[1]];
+            rect_overlaps(
+                rect,
+                Rect::new(
+                    a.x.min(b.x) - 2.,
+                    a.y.min(b.y) - 2.,
+                    (a.x - b.x).abs() + 4.,
+                    (a.y - b.y).abs() + 4.,
+                ),
+            )
+        })
+}
+
+/// This only chooses where to paint text. It never changes the plot coordinates.
+fn horizon_label(
     span: Rect,
-    live: Point,
-    occupied: &[Rect],
+    curve: &[Point],
+    marker: Point,
+    anchor: f32,
+    width: f32,
+    rise: bool,
 ) -> Option<Rect> {
-    if span.width < LABEL_WIDTH {
+    let middle = span.center().x;
+    let (first, last) = if rise {
+        (span.x, middle - 2. - width)
+    } else {
+        (middle + 2., span.x + span.width - width)
+    };
+    if last < first {
         return None;
     }
-    let max_x = span.x + span.width - LABEL_WIDTH;
-    let x = (anchor_x - LABEL_WIDTH / 2.).clamp(span.x, max_x);
-    let marker = Rect::new(
-        live.x - SYMBOL_CLEARANCE,
-        live.y - SYMBOL_CLEARANCE,
-        SYMBOL_CLEARANCE * 2.,
-        SYMBOL_CLEARANCE * 2.,
-    );
-    // Positions are relative to the row just above the plotted area.
-    let rows = if rise {
-        [21., 0., 51., 71.]
+    let desired = if rise {
+        anchor - width - 4.
     } else {
-        [51., 71., 21., 0.]
-    };
-    [0., -18., 18., -36., 36.].into_iter().find_map(|offset| {
-        rows.into_iter()
-            .filter(|dy| dy + LABEL_HEIGHT <= span.height)
-            .map(|dy| {
-                Rect::new(
-                    (x + offset).clamp(span.x, max_x),
-                    span.y + dy,
-                    LABEL_WIDTH,
-                    LABEL_HEIGHT,
-                )
-            })
-            .find(|r| {
-                !rects_touch(*r, marker, 0.)
-                    && !occupied.iter().any(|other| rects_touch(*r, *other, 2.))
-            })
+        anchor + 4.
+    }
+    .clamp(first, last);
+    // At the horizon first. If a polar/grazing trace spans the whole row
+    // locally, try a raised overlay on the same side rather than moving the trace.
+    [0., 17., 34., 48.].into_iter().find_map(|lift| {
+        let y = span.y - 19. - lift;
+        (0..=((last - first).ceil() as usize))
+            .map(|dx| (first + dx as f32).min(last))
+            .chain([desired])
+            .map(|x| Rect::new(x, y, width, 17.))
+            .filter(|r| trace_clear(*r, curve, marker))
+            .min_by(|a, b| (a.x - desired).abs().total_cmp(&(b.x - desired).abs()))
     })
 }
 
@@ -453,25 +521,46 @@ impl LunarPopup {
             Rect::new(b.x + 6., b.y + 3., name_width, 17.),
             &t.fonts.family,
             14.,
-            CYAN,
+            t.colors.drawer.accent,
         );
+        let group_focus = self.group.as_ref().map(|group| group.focus);
         if grouped {
+            use crate::time_details::{LunaFocus, SolFocus};
+            let f = group_focus.unwrap_or_default();
             let heading = if solar {
-                self.next_solar.map_or_else(String::new, |event| {
-                    let utc = self.group.as_ref().map_or(0, |group| group.utc());
-                    o.solar_event_label(event, utc)
-                })
+                match f.sol {
+                    SolFocus::NextEvent => self.next_solar.map_or_else(String::new, |event| {
+                        let utc = self.group.as_ref().map_or(0, |group| group.utc());
+                        o.solar_event_label(event, utc)
+                    }),
+                    SolFocus::Daylight => self.track.as_ref().map_or_else(String::new, |t| {
+                        let minutes = t.daylight_seconds / 60;
+                        format!("Daylight {}h {:02}m", minutes / 60, minutes % 60)
+                    }),
+                    _ => String::new(),
+                }
             } else {
-                format!("{:.0}% Lit", self.illumination_fraction * 100.)
+                match f.luna {
+                    LunaFocus::Illumination => {
+                        format!(
+                            "{:.0}% - {}",
+                            self.illumination_fraction * 100.,
+                            self.phase_name
+                        )
+                    }
+                    LunaFocus::Phase => self.phase_name.clone(),
+                    _ => String::new(),
+                }
             };
+            let left = 6. + name_width + 12.;
             text(
                 pm,
                 &heading,
-                6. + name_width + 8.,
+                left,
                 3.,
-                b.width - name_width - 93.,
+                b.width - left - 86.,
                 13.,
-                WHITE,
+                t.colors.drawer.foreground,
             );
         } else if let Some(p) = picker.filter(|_| interactive) {
             render_picker_button(pm, t, b, p);
@@ -483,7 +572,7 @@ impl LunarPopup {
                 3.,
                 b.width - name_width - if self.track.is_some() { 91. } else { 16. },
                 14.,
-                WHITE,
+                t.colors.drawer.foreground,
             );
         }
         let Some(track) = &self.track else {
@@ -494,7 +583,7 @@ impl LunarPopup {
                 26.,
                 b.width - 12.,
                 13.,
-                GRAY,
+                t.colors.drawer.muted,
             );
             if let Some(picker) = picker.filter(|_| interactive) {
                 render_picker_menu(pm, t, picker_menu(b), picker);
@@ -505,16 +594,24 @@ impl LunarPopup {
         altitude_status(pm, b, t, pos.alt);
         if !grouped {
             let date = o.date_label(track.minute * 60);
-            text(pm, &date, 6., 22., b.width - 12., 11., GRAY);
+            text(
+                pm,
+                &date,
+                6.,
+                22.,
+                b.width - 12.,
+                11.,
+                t.colors.drawer.muted,
+            );
         }
         if b.height < 200. || b.width < 260. {
             return;
         }
         let pt = Point::new;
-        elevation_diagram(
+        celestial_diagram(
             pm,
-            pt(b.x + 46., b.y + 101.),
-            pos.alt,
+            pt(b.x + 53., b.y + 101.),
+            pos,
             solar,
             self.phase_fraction,
         );
@@ -532,7 +629,7 @@ impl LunarPopup {
                 o.event_clock(track, track.noon)
             )
         } else if grouped {
-            self.phase_name.clone()
+            String::new()
         } else {
             format!(
                 "{} · {:.0}% lit",
@@ -540,14 +637,18 @@ impl LunarPopup {
                 self.illumination_fraction * 100.
             )
         };
-        line(pm, plot(0., 0.), plot(1., 0.), GRID, 1.);
+        line(pm, pt(left, mid), pt(right, mid), GRID, 1.);
+        let curve: [_; local_sky::STEPS] = std::array::from_fn(|i| {
+            plot(
+                i as f32 / (local_sky::STEPS - 1) as f32,
+                track.points[i].alt,
+            )
+        });
         for (i, pair) in track.points.windows(2).enumerate() {
-            let f = i as f32 / (local_sky::STEPS - 1) as f32;
-            let next = (i + 1) as f32 / (local_sky::STEPS - 1) as f32;
             line(
                 pm,
-                plot(f, pair[0].alt),
-                plot(next, pair[1].alt),
+                curve[i],
+                curve[i + 1],
                 if pair[0].alt + pair[1].alt >= 0. {
                     CYAN
                 } else {
@@ -558,116 +659,87 @@ impl LunarPopup {
         }
         let mark = plot(track.fraction(track.minute * 60), pos.alt);
         line(pm, pt(mark.x, b.y + 57.), pt(mark.x, b.y + 145.), GRID, 1.);
-        // Use the physical rise/set estimate for markers; its small refraction
-        // offset from the geometric baseline is not resolvable at this scale.
-        let label_span = Rect::new(left, b.y + 55., right - left, 89.);
-        let mut labels = Vec::with_capacity(track.crossings.len());
-        let mut hidden = [false; 2];
-        for evt in &track.crossings {
-            let f = track.fraction(evt.utc);
-            let pos = plot(f, 0.);
-            let color = if evt.kind == CrossingKind::Rise {
-                CYAN
+        let span = Rect::new(left, mid, right - left, 0.);
+        let label_limit = span.width / 2. - 2.;
+        let font = &t.fonts.family;
+        for (kind, word, arrow, color) in [
+            (CrossingKind::Rise, "Rise", "↑", CYAN),
+            (CrossingKind::Set, "Set", "↓", WHITE),
+        ] {
+            let rise = kind == CrossingKind::Rise;
+            let mut events = track.crossings.iter().filter(|e| e.kind == kind);
+            let event = events.next();
+            let anchor = event
+                .map(|e| plot(track.fraction(e.utc), 0.).x)
+                .unwrap_or(if rise { left } else { right });
+            let times = |e: &local_sky::Crossing| o.event_clock(track, e.utc);
+            let label = event
+                .map(|e| format!("{word} {}", times(e)))
+                .unwrap_or_else(|| format!("No {}", word.to_ascii_lowercase()));
+            let width = |s: &str| render_utils::measure_text_line(s, font, 10.).ceil() + 22.;
+            let label = if width(&label) > label_limit || label_limit < 68. {
+                event
+                    .map(|e| format!("{arrow} {}", times(e)))
+                    .unwrap_or(label)
             } else {
-                WHITE
+                label
             };
-            render_utils::fill_circle(pm, pos, 3.5, MIDNIGHT);
-            if evt.kind == CrossingKind::Rise {
-                line(
-                    pm,
-                    pt(pos.x - 3., pos.y + 2.),
-                    pt(pos.x, pos.y - 3.),
-                    color,
-                    1.5,
-                );
-                line(
-                    pm,
-                    pt(pos.x, pos.y - 3.),
-                    pt(pos.x + 3., pos.y + 2.),
-                    color,
-                    1.5,
-                );
-            } else {
-                line(
-                    pm,
-                    pt(pos.x - 3., pos.y - 2.),
-                    pt(pos.x, pos.y + 3.),
-                    color,
-                    1.5,
-                );
-                line(
-                    pm,
-                    pt(pos.x, pos.y + 3.),
-                    pt(pos.x + 3., pos.y - 2.),
-                    color,
-                    1.5,
-                );
-            }
-            let (row, glyph) = match evt.kind {
-                CrossingKind::Rise => (0, "↑"),
-                CrossingKind::Set => (1, "↓"),
-            };
-            if let Some(rect) = crossing_label_rect(pos.x, row == 0, label_span, mark, &labels) {
-                let label = format!("{glyph} {}", o.event_clock(track, evt.utc));
-                render_utils::fill_rounded_rect(pm, rect, MIDNIGHT, 4.);
+            let w = width(&label)
+                .max(if label_limit >= 68. { 68. } else { 50. })
+                .min(label_limit);
+            let slot = horizon_label(span, &curve, mark, anchor, w, rise);
+            if let Some(r) = slot {
+                render_utils::fill_rounded_rect(pm, r.inset(0., 1., 0., 1.), MIDNIGHT, 4.);
                 text(
                     pm,
                     &label,
-                    rect.x - b.x + 4.,
-                    rect.y - b.y,
-                    rect.width - 5.,
+                    r.x - b.x + 5.,
+                    r.y - b.y,
+                    r.width - 10.,
                     10.,
                     color,
                 );
-                labels.push(rect);
-            } else {
-                hidden[row] = true;
+            }
+            let extra: Vec<_> = events.map(times).collect();
+            if slot.is_none() || !extra.is_empty() {
+                let backup = if slot.is_none() {
+                    label
+                } else {
+                    format!("{word} {}", extra.join(" / "))
+                };
+                text(
+                    pm,
+                    &backup,
+                    if rise {
+                        left - b.x
+                    } else {
+                        span.center().x - b.x + 2.
+                    },
+                    165.,
+                    label_limit,
+                    10.,
+                    color,
+                );
             }
         }
-        // A live symbol wins over a nearby horizon arrow as well as the time labels.
         sky_marker(pm, mark, solar, self.phase_fraction);
-        text(pm, "00:00", 123., 145., 32., 10., GRAY);
-        text(pm, "24:00", b.width - 43., 145., 38., 10., GRAY);
-
-        let event_label = |kind: CrossingKind, label: &str| {
-            let mut times = track
-                .crossings
-                .iter()
-                .filter(|e| e.kind == kind)
-                .map(|e| o.event_clock(track, e.utc))
-                .peekable();
-            if times.peek().is_none() {
-                format!("No {} today", label.to_ascii_lowercase())
-            } else {
-                format!("{label} {}", times.collect::<Vec<_>>().join(" / "))
-            }
-        };
-        let summary = |row, kind, label| {
-            if hidden[row] || !track.crossings.iter().any(|e| e.kind == kind) {
-                event_label(kind, label)
-            } else {
-                String::new()
-            }
-        };
-        let first = summary(0, CrossingKind::Rise, "Rise");
-        let second = summary(1, CrossingKind::Set, "Set");
-        text(pm, &first, 6., 165., (b.width - 18.) / 2., 11., CYAN);
+        text(pm, "00:00", left - b.x - 13., 145., 32., 10., GRAY);
+        text(pm, "24:00", right - b.x - 13., 145., 32., 10., GRAY);
         text(
             pm,
-            &second,
-            (b.width - 18.) / 2. + 12.,
-            165.,
-            (b.width - 18.) / 2.,
-            11.,
-            WHITE,
+            &peak,
+            6.,
+            187.,
+            b.width - 12.,
+            12.,
+            t.colors.drawer.muted,
         );
-        text(pm, &peak, 6., 187., b.width - 12., 12., GRAY);
         if interactive {
             line(
                 pm,
                 pt(b.x + 6., b.y + 204.),
                 pt(b.x + b.width - 6., b.y + 204.),
-                GRID,
+                render_utils::dim_color(t.colors.drawer.separator, 0.5),
                 1.,
             );
             text(
@@ -681,7 +753,7 @@ impl LunarPopup {
                 207.,
                 b.width - 12.,
                 11.,
-                WHITE,
+                t.colors.drawer.foreground,
             );
             text(
                 pm,
@@ -690,7 +762,7 @@ impl LunarPopup {
                 222.,
                 b.width - 12.,
                 11.,
-                GRAY,
+                t.colors.drawer.muted,
             );
             text(
                 pm,
@@ -699,7 +771,7 @@ impl LunarPopup {
                 235.,
                 b.width - 12.,
                 11.,
-                GRAY,
+                t.colors.drawer.muted,
             );
             if let Some(picker) = picker {
                 render_picker_menu(pm, t, picker_menu(b), picker);
@@ -939,35 +1011,33 @@ mod tests {
     }
 
     #[test]
-    fn crossing_times_move_off_the_current_symbol_at_any_chart_position() {
-        for width in [125., 220., 245.] {
-            let span = Rect::new(123., 55., width, 89.);
-            for rise in [true, false] {
-                for anchor in [span.x, span.center().x, span.x + span.width] {
-                    let base =
-                        crossing_label_rect(anchor, rise, span, Point::new(0., 0.), &[]).unwrap();
-                    let moved =
-                        crossing_label_rect(anchor, rise, span, base.center(), &[]).unwrap();
-                    assert_ne!((base.x, base.y), (moved.x, moved.y));
-                    for x in (123..=(123. + width) as u32).step_by(4) {
-                        for y in (60..=142).step_by(3) {
-                            let live = Point::new(x as f32, y as f32);
-                            let clearance = Rect::new(live.x - 11., live.y - 11., 22., 22.);
-                            let placed =
-                                crossing_label_rect(anchor, rise, span, live, &[]).unwrap();
-                            let other =
-                                crossing_label_rect(anchor, !rise, span, live, &[placed]).unwrap();
-                            for r in [placed, other] {
-                                assert!(r.x >= span.x && r.x + r.width <= span.x + span.width);
-                                assert!(r.y >= span.y && r.y + r.height <= span.y + span.height);
-                                assert!(!rects_touch(r, clearance, 0.));
-                            }
-                            assert!(!rects_touch(placed, other, 2.));
-                        }
-                    }
-                }
+    fn horizon_overlays_leave_trace_width_and_avoid_the_line_and_marker() {
+        for width in [260., 300., 348., 390.] {
+            let span = Rect::new(123., 101., width - 135., 0.);
+            let trace = |x: f32| Point::new(x, 98. - ((x - span.center().x) * 0.06).abs());
+            let curve = [
+                trace(span.x),
+                trace(span.center().x),
+                trace(span.x + span.width),
+            ];
+            for fraction in [0., 0.25, 0.5, 0.75, 1.] {
+                let mark = trace(span.x + span.width * fraction);
+                let w = 60_f32.min(span.width / 2. - 2.);
+                let rise =
+                    horizon_label(span, &curve, mark, span.x + span.width * 0.28, w, true).unwrap();
+                let set = horizon_label(span, &curve, mark, span.x + span.width * 0.72, w, false)
+                    .unwrap();
+                assert!(rise.x + rise.width <= span.center().x && set.x >= span.center().x);
+                assert!(
+                    [rise, set]
+                        .into_iter()
+                        .all(|r| trace_clear(r, &curve, mark))
+                );
             }
         }
+        let span = Rect::new(123., 101., 245., 0.);
+        let r = horizon_label(span, &[], Point::new(0., 0.), 190., 60., true).unwrap();
+        assert_eq!(r.y + r.height, 99.);
     }
 
     #[test]
@@ -995,13 +1065,38 @@ mod tests {
     }
 
     #[test]
-    fn live_moon_marker_uses_signed_altitude() {
-        let pivot = Point::new(52., 122.);
-        let points = [-90., -45., -0.1, 0., 0.1, 45., 90.].map(|a| elevation_point(pivot, 46., a));
-        assert_eq!(points[3].y, pivot.y);
-        assert!(points.windows(2).all(|p| p[0].y > p[1].y));
-        let expected = pivot.x + 46. * 0.5f32.sqrt();
-        assert!((points[1].x - expected).abs() < 0.001);
-        assert!((points[5].x - expected).abs() < 0.001);
+    fn comet_trail_transitions_from_long_strokes_to_sparse_dots_behind_the_body() {
+        let spans: Vec<_> = orbit_dashes().collect();
+        assert_eq!(spans[0], (42., 9.));
+        assert!(spans.last().unwrap().0 > 335.);
+        assert!(
+            spans
+                .windows(2)
+                .all(|p| p[1].0 > p[0].0 + p[0].1 && p[1].1 <= p[0].1)
+        );
+        assert!(spans.iter().any(|(_, len)| *len > 2. && *len < 8.));
+        assert!(spans.iter().any(|(_, len)| *len < 1.));
+        assert!(spans.len() < 37);
+        let c = Point::new(42., 42.);
+        assert!(clock_point(c, 40., -12.).x < clock_point(c, 40., 0.).x);
+    }
+
+    #[test]
+    fn clock_marker_walks_clockwise_through_all_four_cardinals() {
+        let c = Point::new(50., 100.);
+        let actual = [0., 90., 180., 270., 360.].map(|a| clock_point(c, 40., a));
+        let expected = [
+            (50., 60.),
+            (90., 100.),
+            (50., 140.),
+            (10., 100.),
+            (50., 60.),
+        ];
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, (x, y))| (a.x - x).abs() < 0.001 && (a.y - y).abs() < 0.001)
+        );
     }
 }

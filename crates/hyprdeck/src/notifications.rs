@@ -172,10 +172,10 @@ impl NotificationService {
             return;
         };
         let mut owners = self.owners.lock().await;
-        if !owners
+        if owners
             .values
             .get(&id)
-            .is_some_and(|(owner, _)| owner == sender.as_str())
+            .is_none_or(|(owner, _)| owner != sender.as_str())
         {
             return;
         }

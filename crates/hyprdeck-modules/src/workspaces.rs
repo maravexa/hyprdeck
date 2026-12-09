@@ -34,6 +34,16 @@ fn default_true() -> bool {
     true
 }
 
+/// Hyprland uses ID 10 for the workspace reached by Super+0.
+pub(crate) fn workspace_number_label(id: i32) -> String {
+    if id == 10 { "0".into() } else { id.to_string() }
+}
+
+/// Keep the keyboard's zero workspace first, without changing IPC IDs.
+pub(crate) fn workspace_display_key(id: i32) -> (bool, i32) {
+    (id != 10, id)
+}
+
 fn numeric_label_size(label: &str, slot: f32, font: &str) -> f32 {
     let max_size = (slot * 0.70).floor().max(1.0);
     let max_width = (slot - 4.0).max(1.0);
@@ -81,6 +91,7 @@ pub struct WorkspacesModule {
     workspaces: Vec<Workspace>,
     active_id: i32,
     handoff_workspace: Option<i32>,
+    hovered: Option<i32>,
     /// Output whose panel owns this module. Needed at render time to make
     /// remote workspaces visibly distinct from local ones.
     output_name: String,
@@ -93,6 +104,7 @@ impl WorkspacesModule {
             workspaces: Vec::new(),
             active_id: 1,
             handoff_workspace: None,
+            hovered: None,
             output_name: String::new(),
         }
     }
@@ -163,7 +175,7 @@ impl PanelModule for WorkspacesModule {
                 }
                 true
             });
-            ws.sort_by_key(|w| w.id);
+            ws.sort_by_key(|w| workspace_display_key(w.id));
             ws
         };
 
@@ -218,13 +230,21 @@ impl PanelModule for WorkspacesModule {
                 (bg, text_color)
             };
             render_utils::fill_rounded_rect(canvas, slot_rect, bg, radius);
+            if self.hovered == Some(ws.id) {
+                let ink = if self.handoff_workspace == Some(ws.id) {
+                    hyprdeck_core::handoff_visual::ORANGE
+                } else {
+                    ws_style.active_background
+                };
+                render_utils::paint_hover_with_ink(canvas, slot_rect, ink, 6.);
+            }
 
             let font_family = theme
                 .fonts
                 .bold_family
                 .as_deref()
                 .unwrap_or(&theme.fonts.family);
-            if self.config.show_names {
+            if self.config.show_names && !(ws.id == 10 && ws.name == "10") {
                 // Keep named-workspace rendering and custom-theme behavior.
                 render_utils::draw_text_centered(
                     canvas,
@@ -235,7 +255,7 @@ impl PanelModule for WorkspacesModule {
                     text_color,
                 );
             } else {
-                let label = ws.id.to_string();
+                let label = workspace_number_label(ws.id);
                 let font_size = numeric_label_size(&label, slot, font_family);
                 render_utils::draw_text_centered_bold(
                     canvas,
@@ -254,6 +274,18 @@ impl PanelModule for WorkspacesModule {
         let slot = bounds.height;
 
         match event {
+            InputEvent::MouseMove { x, y } => {
+                let next = if bounds.contains(hyprdeck_core::Point::new(*x, *y)) {
+                    self.slot_at_x(*x, bounds, slot).map(|ws| ws.id)
+                } else {
+                    None
+                };
+                if std::mem::replace(&mut self.hovered, next) != next {
+                    EventResult::Handled
+                } else {
+                    EventResult::Ignored
+                }
+            }
             InputEvent::MousePress { x, button, .. } => {
                 if let Some(ws) = self.slot_at_x(*x, bounds, slot) {
                     let id = ws.id;
@@ -271,6 +303,14 @@ impl PanelModule for WorkspacesModule {
             }
             _ => EventResult::Ignored,
         }
+    }
+
+    fn paints_own_hover(&self) -> bool {
+        true
+    }
+
+    fn pointer_left(&mut self) -> bool {
+        self.hovered.take().is_some()
     }
 
     fn config_schema(&self) -> ModuleConfigSchema {
@@ -343,6 +383,7 @@ mod tests {
         styles.window_list.inactive_background = [0, 0, 0, 255];
         let style = ResolvedStyle {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [0, 0, 0, 255],
                 foreground: [255; 4],
                 accent: [255; 4],
@@ -640,6 +681,41 @@ mod tests {
     }
 
     #[test]
+    fn hover_is_local_to_the_zero_cell_and_clears_on_leave() {
+        let mut module = WorkspacesModule::new(WorkspacesConfig::default());
+        module.workspaces = [10, 1]
+            .into_iter()
+            .map(|id| Workspace {
+                id,
+                name: id.to_string(),
+                monitor: String::new(),
+                has_urgent: false,
+            })
+            .collect();
+        let bounds = Rect::new(0., 0., 66., 32.);
+        let theme = crate::tests::icon_theme(32.);
+        let render = |module: &WorkspacesModule| {
+            let mut image = Pixmap::new(66, 32).unwrap();
+            module.render(&mut image, &theme, bounds);
+            image
+        };
+        let original = render(&module);
+        assert!(matches!(
+            module.handle_event(&InputEvent::MouseMove { x: 16., y: 16. }, bounds),
+            EventResult::Handled
+        ));
+        let hovered = render(&module);
+        assert_ne!(original.data(), hovered.data());
+        for y in 0..32 {
+            for x in 34..66 {
+                assert_eq!(original.pixel(x, y), hovered.pixel(x, y));
+            }
+        }
+        assert!(module.pointer_left());
+        assert_eq!(original.data(), render(&module).data());
+    }
+
+    #[test]
     fn left_click_returns_dispatch_action() {
         let mut m = WorkspacesModule::new(WorkspacesConfig::default());
         m.workspaces = vec![Workspace {
@@ -663,4 +739,15 @@ mod tests {
             matches!(result, EventResult::Action(Action::HyprDispatch { dispatch }) if dispatch == "workspace 3")
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_ten_displays_as_zero_without_wrapping_other_ids() {
+    let mut ids: Vec<_> = (1..=10).collect();
+    ids.sort_by_key(|&id| workspace_display_key(id));
+    let bank: Vec<_> = ids.into_iter().map(workspace_number_label).collect();
+    assert_eq!(bank, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    assert_eq!(workspace_number_label(11), "11");
+    assert_eq!(workspace_number_label(-99), "-99");
 }

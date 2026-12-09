@@ -328,6 +328,7 @@ mod tests {
         });
         let theme = ThemeContext {
             colors: hyprdeck_core::ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 255],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],

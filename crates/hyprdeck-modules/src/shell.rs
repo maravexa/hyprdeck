@@ -294,6 +294,7 @@ mod tests {
         use hyprdeck_core::ResolvedModuleStyles;
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [0; 4],
                 foreground: [255; 4],
                 accent: [0; 4],

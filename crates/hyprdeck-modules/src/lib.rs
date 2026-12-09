@@ -1,5 +1,8 @@
 pub mod calendar;
 pub mod clock;
+mod daemon_bar;
+pub mod daemons;
+mod daemons_snapshot;
 pub mod favorites;
 pub mod hyprcube;
 pub mod icon_utils;
@@ -12,12 +15,18 @@ pub mod power;
 pub mod quick_controls;
 pub mod render_utils;
 mod run_drawer;
+mod service_inventory;
 pub mod shell;
 pub mod sound;
+mod spacetime_weather;
+mod status_tray;
 pub mod time_details;
 pub mod weather;
+pub mod widget_tray;
+mod window_layout;
 pub mod window_list;
 pub mod window_preview;
+mod workspace_defaults;
 pub mod workspace_drawer;
 pub mod workspaces;
 
@@ -54,14 +63,24 @@ pub fn create_module(
             .and_then(|table| table.remove("_time_details_group"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+    let focus = config
+        .as_table_mut()
+        .and_then(|table| table.remove("_spacetime_focus"))
+        .map(|value| time_details::FocusConfig::parse(&value))
+        .unwrap_or_default();
     let module: Option<Box<dyn hyprdeck_core::PanelModule>> = match id {
         notification_drawer::ID => {
             Some(Box::new(notification_drawer::NotificationWidget::default()))
         }
+        widget_tray::ID => Some(Box::new(widget_tray::WidgetTray::default())),
         quick_controls::ID => {
             let cfg = parse_module_config::<quick_controls::QuickControlsConfig>(id, config);
             Some(Box::new(quick_controls::QuickControls::new(cfg)))
         }
+        daemons::ID => Some(Box::new(daemons::DaemonsModule)),
+        daemon_bar::ID => Some(Box::new(daemon_bar::DaemonBar::new(parse_module_config::<
+            daemon_bar::DaemonBarConfig,
+        >(id, config)))),
         "calendar" => {
             let cfg = parse_module_config::<calendar::CalendarConfig>(id, config);
             Some(Box::new(if grouped {
@@ -78,10 +97,21 @@ pub fn create_module(
                 ClockModule::new(cfg)
             }))
         }
-        workspace_drawer::ID => Some(Box::new(workspace_drawer::WorkspaceDrawerModule::new())),
+        workspace_drawer::ID => Some(Box::new(
+            workspace_drawer::WorkspaceDrawerModule::with_pins(parse_module_config(id, config)),
+        )),
         "workspaces" => {
             let cfg = parse_module_config::<workspaces::WorkspacesConfig>(id, config);
             Some(Box::new(WorkspacesModule::new(cfg)))
+        }
+        "weather" if grouped => {
+            let lunar = config
+                .as_table_mut()
+                .and_then(|table| table.remove("_spacetime_location"))
+                .and_then(|value| value.try_into().ok())
+                .unwrap_or_default();
+            let cfg = parse_module_config::<weather::WeatherConfig>(id, config);
+            Some(Box::new(spacetime_weather::WeatherWidget::new(cfg, lunar)))
         }
         "weather" => {
             let cfg = parse_module_config::<weather::WeatherConfig>(id, config);
@@ -115,6 +145,7 @@ pub fn create_module(
             let cfg = parse_module_config::<shell::ShellConfig>(id, config);
             Some(Box::new(ShellModule::new(cfg)))
         }
+        "window_layout" => Some(Box::new(window_layout::WindowLayout::new())),
         "window_list" => {
             let cfg = parse_module_config::<window_list::WindowListConfig>(id, config);
             Some(Box::new(WindowListModule::new(cfg)))
@@ -134,7 +165,8 @@ pub fn create_module(
     };
     module.map(|module| {
         if grouped {
-            Box::new(time_details::TimeTrigger::new(module)) as Box<dyn hyprdeck_core::PanelModule>
+            Box::new(time_details::TimeTrigger::new(module, focus))
+                as Box<dyn hyprdeck_core::PanelModule>
         } else {
             module
         }
@@ -165,6 +197,8 @@ pub fn builtin_module_ids() -> &'static [&'static str] {
     &[
         "calendar",
         "clock",
+        daemon_bar::ID,
+        daemons::ID,
         "favorites",
         "hyprcube",
         "lunar",
@@ -176,6 +210,8 @@ pub fn builtin_module_ids() -> &'static [&'static str] {
         "shell",
         "sound",
         "weather",
+        widget_tray::ID,
+        "window_layout",
         "window_list",
         "workspaces",
         workspace_drawer::ID,
@@ -196,6 +232,7 @@ pub fn builtin_config_schema() -> hyprdeck_core::ConfigSchema {
                 .expect("every registered built-in module must be constructible")
                 .config_schema()
         })
+        .chain(std::iter::once(time_details::config_schema()))
         .collect();
     hyprdeck_core::ConfigSchema::new(modules)
 }
@@ -215,6 +252,7 @@ mod tests {
     pub(super) fn icon_theme(slot_size: f32) -> ThemeContext {
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 255],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],
@@ -278,7 +316,9 @@ mod tests {
     #[test]
     fn available_modules_matches_registry() {
         let ids = builtin_module_ids();
-        assert_eq!(ids.len(), 16);
+        assert!(ids.contains(&widget_tray::ID));
+        let unique = ids.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), ids.len(), "duplicate builtin module ID");
         for id in ids {
             assert!(
                 create_module(id, empty_config()).is_some(),
@@ -296,7 +336,8 @@ mod tests {
             .iter()
             .map(|module| module.module_id.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(ids, builtin_module_ids());
+        assert_eq!(&ids[..ids.len() - 1], builtin_module_ids());
+        assert_eq!(ids.last(), Some(&time_details::ID));
         let json = serde_json::to_value(schema).unwrap();
         assert_eq!(json["contract_version"], 1);
     }
@@ -339,7 +380,7 @@ mod tests {
     #[test]
     fn icon_modules_share_slots_across_shipped_panel_thicknesses() {
         let shipped_themes = [
-            include_str!("../../../themes/gnome_classic/theme.toml"),
+            include_str!("../../../themes/vexa/theme.toml"),
             include_str!("../../../themes/gnome_left/theme.toml"),
             include_str!("../../../themes/macos_dock/theme.toml"),
             include_str!("../../../themes/win7/theme.toml"),
@@ -402,6 +443,7 @@ mod popup_density_regression {
         use hyprdeck_core::{ColorPalette, FontConfig, Padding, ResolvedModuleStyles};
         ThemeContext {
             colors: ColorPalette {
+                drawer: Default::default(),
                 background: [30, 30, 30, 230],
                 foreground: [255, 255, 255, 255],
                 accent: [80, 160, 255, 255],

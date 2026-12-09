@@ -58,8 +58,23 @@ pub trait PopupContent: Send {
     /// Handle an input event inside the popup.
     fn handle_event(&mut self, event: &InputEvent, bounds: Rect) -> PopupEventResult;
 
+    /// Identity for the subsection selected by a composite trigger.
+    fn view_key(&self) -> Option<&str> {
+        None
+    }
+
+    /// Select a subsection in an existing drawer.
+    fn select_view(&mut self, _view: &str) -> bool {
+        false
+    }
+
     /// Advance popup state by one tick. Returns `true` if a redraw is needed.
     fn update(&mut self) -> bool;
+
+    /// Advance using the same wall-clock sample as this panel's modules.
+    fn update_at(&mut self, _utc: chrono::DateTime<chrono::Utc>) -> bool {
+        self.update()
+    }
 
     /// Presentation zoom independent of the output's physical buffer scale.
     fn presentation_scale(&self) -> f32 {
@@ -186,8 +201,20 @@ impl PopupContent for ScaledPopupContent {
         self.inner.handle_event(&event, self.logical_bounds(bounds))
     }
 
+    fn view_key(&self) -> Option<&str> {
+        self.inner.view_key()
+    }
+
+    fn select_view(&mut self, view: &str) -> bool {
+        self.inner.select_view(view)
+    }
+
     fn update(&mut self) -> bool {
         self.inner.update()
+    }
+
+    fn update_at(&mut self, utc: chrono::DateTime<chrono::Utc>) -> bool {
+        self.inner.update_at(utc)
     }
 
     fn is_animating(&self) -> bool {
@@ -219,11 +246,20 @@ impl PopupContent for ScaledPopupContent {
 /// the surface exists it is handed in via [`PopupState::attach_surface`].
 /// Dropping this struct (or calling [`PopupState::close`]) automatically
 /// destroys the Wayland surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SidebarSide {
+    Left,
+    Right,
+}
+
 pub struct PopupState {
     /// ID of the module whose popup is open. `None` = no popup.
     pub active_module: Option<String>,
     /// Optional identity shared by multiple triggering widgets.
     pub active_group: Option<String>,
+    /// Hover previews never accept input or take keyboard focus.
+    pub is_hover_preview: bool,
+    pub(crate) trigger_button: MouseButton,
     /// Popup content renderer.
     pub content: Option<Box<dyn PopupContent>>,
     /// Whether the popup content has changed and needs repainting.
@@ -235,6 +271,7 @@ pub struct PopupState {
     /// `LayerShellHandler::configure` and reset to `false` whenever the surface
     /// is destroyed (on `close()`).
     pub configured: bool,
+    pub sidebar_side: Option<SidebarSide>,
     /// The `zwlr_layer_surface_v1` for this popup on the `Overlay` layer.
     /// `None` until [`attach_surface`][Self::attach_surface] is called.
     pub layer_surface: Option<LayerSurface>,
@@ -256,9 +293,12 @@ impl PopupState {
         Self {
             active_module: None,
             active_group: None,
+            is_hover_preview: false,
+            trigger_button: MouseButton::Left,
             content: None,
             dirty: false,
             configured: false,
+            sidebar_side: None,
             layer_surface: None,
             pool: None,
             canvas: None,
@@ -271,20 +311,38 @@ impl PopupState {
 
     /// Close the active popup, destroying its Wayland surface if present.
     pub fn close(&mut self) {
-        if let Some(ls) = self.layer_surface.take() {
-            drop(ls);
-        }
-        self.pool = None;
-        self.canvas = None;
+        self.detach_surface();
         self.active_module = None;
         self.active_group = None;
+        self.is_hover_preview = false;
+        self.trigger_button = MouseButton::Left;
         self.content = None;
         self.dirty = false;
+        self.trigger_bounds.clear();
+    }
+
+    pub fn detach_surface(&mut self) {
+        self.layer_surface = None;
+        self.pool = None;
+        self.canvas = None;
         self.configured = false;
+        self.sidebar_side = None;
         self.width = 0;
         self.height = 0;
         self.buffer_scale = 1;
-        self.trigger_bounds.clear();
+    }
+
+    pub fn view_key(&self) -> Option<&str> {
+        self.content.as_ref()?.view_key()
+    }
+
+    pub fn select_view(&mut self, view: &str) -> bool {
+        let changed = self
+            .content
+            .as_mut()
+            .is_some_and(|content| content.select_view(view));
+        self.dirty |= changed;
+        changed
     }
 
     /// Open a popup for `module_id`, closing any existing popup first.
@@ -293,8 +351,18 @@ impl PopupState {
     /// Surface creation is done by the binary crate via [`attach_surface`][Self::attach_surface]
     /// once the content's desired size is known and compositor handles are available.
     pub fn open(&mut self, module_id: String, content: Box<dyn PopupContent>) {
-        // close() destroys any existing Wayland surface before we replace content.
         self.close();
+        self.replace_content(module_id, content);
+    }
+
+    /// Replace the content while the caller resolves whether the same sidebar can be reused.
+    pub fn replace_content(&mut self, module_id: String, content: Box<dyn PopupContent>) {
+        if self.sidebar_side.is_none() || self.is_hover_preview {
+            self.detach_surface();
+        }
+        self.is_hover_preview = false;
+        self.active_group = None;
+        self.trigger_bounds.clear();
         self.active_module = Some(module_id);
         let zoom = content.presentation_scale();
         self.content = Some(Box::new(ScaledPopupContent::new(content, zoom)));
@@ -407,8 +475,12 @@ impl PopupState {
 
     /// Tick the popup content. Returns `true` if a redraw is needed.
     pub fn update(&mut self) -> bool {
+        self.update_at(chrono::Utc::now())
+    }
+
+    pub fn update_at(&mut self, utc: chrono::DateTime<chrono::Utc>) -> bool {
         if let Some(content) = &mut self.content
-            && content.update()
+            && content.update_at(utc)
         {
             self.dirty = true;
             return true;

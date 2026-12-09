@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Mara Vexa"]
@@ -18,10 +18,10 @@ repository = "https://github.com/maravexa/hyprdeck"
 readme = "README.md"
 
 [workspace.dependencies]
-hyprdeck-config  = { version = "0.1.0", path = "crates/hyprdeck-config" }
-hyprdeck-core    = { version = "0.1.0", path = "crates/hyprdeck-core" }
-hyprdeck-modules = { version = "0.1.0", path = "crates/hyprdeck-modules" }
-hyprdeck-themes  = { version = "0.1.0", path = "crates/hyprdeck-themes" }
+hyprdeck-config  = { version = "0.2.0", path = "crates/hyprdeck-config" }
+hyprdeck-core    = { version = "0.2.0", path = "crates/hyprdeck-core" }
+hyprdeck-modules = { version = "0.2.0", path = "crates/hyprdeck-modules" }
+hyprdeck-themes  = { version = "0.2.0", path = "crates/hyprdeck-themes" }
 
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["xkbcommon"] }
 wayland-client         = "0.31"

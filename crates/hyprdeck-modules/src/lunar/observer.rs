@@ -89,6 +89,10 @@ pub(crate) struct Observer {
 }
 
 impl Observer {
+    pub(crate) fn coordinates(&self) -> Option<(f64, f64)> {
+        self.coords
+    }
+
     pub fn configured_coordinates(c: &LunarConfig) -> Option<(f64, f64)> {
         match (c.latitude, c.longitude) {
             (None, None) => Some((local_sky::LAT, local_sky::LON)),
@@ -199,23 +203,18 @@ impl Observer {
 
     pub(super) fn solar_event_label(&self, event: local_sky::Crossing, utc: i64) -> String {
         let kind = match event.kind {
-            local_sky::CrossingKind::Rise => "Sunrise",
-            local_sky::CrossingKind::Set => "Sunset",
+            local_sky::CrossingKind::Rise => "Rising",
+            local_sky::CrossingKind::Set => "Setting",
         };
-        let today = self.civil_time(utc).0.date_naive();
-        let event_date = self.civil_time(event.utc).0.date_naive();
-        let when = if event_date == today {
-            String::new()
-        } else if today.succ_opt() == Some(event_date) {
-            "tomorrow ".into()
+        let minutes = event.utc.saturating_sub(utc).max(0).div_euclid(60);
+        let days = minutes / 1440;
+        if days > 0 {
+            format!("{kind} in {days}d {}h {}m", minutes / 60 % 24, minutes % 60)
+        } else if minutes == 0 {
+            format!("{kind} in <1m")
         } else {
-            format!("{} ", event_date.format("%b %-d"))
-        };
-        let clock = self
-            .clock
-            .format((event.utc + 30).div_euclid(60) * 60, "%H:%M")
-            .unwrap_or_default();
-        format!("{kind} {when}{clock}")
+            format!("{kind} in {}h {}m", minutes / 60, minutes % 60)
+        }
     }
 
     pub fn date_label(&self, utc: i64) -> String {

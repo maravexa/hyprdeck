@@ -165,8 +165,10 @@ impl Overlay {
             .pool
             .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
         for (dst, src) in data
-            .chunks_exact_mut(4)
-            .zip(self.canvas.data().chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.canvas.data().as_chunks::<4>().0.iter())
         {
             #[cfg(target_endian = "little")]
             dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);

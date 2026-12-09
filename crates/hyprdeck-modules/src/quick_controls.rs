@@ -1214,7 +1214,12 @@ impl ControlsDrawer {
             || raster.pixels.width() != canvas.width()
             || raster.pixels.height() != canvas.height()
             || raster.theme != saver_raster_theme(theme)
-            || !frame.as_raw().chunks_exact(4).all(|px| px[3] == 255)
+            || !frame
+                .as_raw()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == 255)
         {
             return false;
         }
@@ -2646,8 +2651,10 @@ lock = "fixture-lock --test"
             );
             for (i, (a, b)) in fast
                 .data()
-                .chunks_exact(4)
-                .zip(full.data().chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(full.data().as_chunks::<4>().0.iter())
                 .enumerate()
             {
                 if a != b {

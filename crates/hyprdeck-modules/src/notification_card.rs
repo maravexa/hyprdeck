@@ -558,8 +558,10 @@ mod tests {
                 assert!(
                     from_toast
                         .data()
-                        .chunks_exact(4)
-                        .any(|p| p == title_ink || p == detail_ink),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| *p == title_ink || *p == detail_ink),
                     "notification text never rendered at {scale}×"
                 );
             }

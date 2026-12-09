@@ -119,7 +119,9 @@ impl NotificationService {
             .unwrap_or_default()
             .to_owned();
         let actions: Vec<_> = actions
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(32)
             .map(|pair| NotificationAction {
                 key: pair[0].clone(),

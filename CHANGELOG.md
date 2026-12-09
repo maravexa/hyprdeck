@@ -26,9 +26,6 @@ Coordinated HyprSuite release with [HyprCube 0.2.0](https://github.com/maravexa/
   drawers, and taskbar. App and workspace controls share the same hover style.
 - Notification popups and history share the same card design, with actions
   when the originating app provides them and a dedicated Clear All control.
-
-### Changed
-
 - Desktop notifications use the unified zbus 6 API and retain Rust 1.89 support;
   the unmaintained standalone wire/name/derive dependencies are removed.
 

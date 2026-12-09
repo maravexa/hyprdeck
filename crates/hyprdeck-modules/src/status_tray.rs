@@ -141,7 +141,7 @@ fn decode_pixmap(images: Vec<(i32, i32, Vec<u8>)>) -> Option<Arc<image::RgbaImag
                 && p.len() == (*w as usize) * (*h as usize) * 4
         })
         .min_by_key(|(w, h, _)| (64 - *w.max(h)).abs())?;
-    for p in argb.chunks_exact_mut(4) {
+    for p in argb.as_chunks_mut::<4>().0 {
         p.rotate_left(1);
     }
     image::RgbaImage::from_raw(w as u32, h as u32, argb).map(Arc::new)

@@ -159,7 +159,7 @@ cargo run -p hyprdeck-core --example observe-target -- observe "$PID" "$APP_ID" 
 ```
 
 Reproduce the mouse issue or drive the intended validation scenario while the observer is active.
-Copy only the `FQ_POINTER_RECEIPT ` lines for **this nonce** into a second owner-only file, in
+Copy only the `FQ_POINTER_RECEIPT` lines for **this nonce** into a second owner-only file, in
 their original order, including the app's boot record. Run:
 
 ```sh

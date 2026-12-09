@@ -322,7 +322,6 @@ selected window. Super+Shift+Tab cycles backward. Clicking either bar icon
 opens the same drawer for search. Escape or an outside click dismisses it.
 Keep an existing Super+D launcher binding as a fallback if desired.
 
-
 ### Vexa window status and controls
 
 The clock anchors to the physical center of the top bar. Its neighboring

@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn available_modules_matches_registry() {
         let ids = builtin_module_ids();
-        assert_eq!(ids.len(), 15);
+        assert_eq!(ids.len(), 16);
         for id in ids {
             assert!(
                 create_module(id, empty_config()).is_some(),

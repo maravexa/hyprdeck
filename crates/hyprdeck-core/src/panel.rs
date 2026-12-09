@@ -46,6 +46,7 @@ pub struct Panel {
     /// Module currently under the cursor, tracked from `MouseMove` hit tests.
     /// Keyboard events are routed here when no popup is open.
     pub hovered_module: Option<String>,
+    cursor_position: Option<Point>,
     /// Whether this panel needs to be redrawn.
     pub dirty: bool,
     /// Whether the panel surface needs to be resized.
@@ -160,6 +161,7 @@ impl Panel {
             theme_ctx,
             popup: PopupState::new(),
             hovered_module: None,
+            cursor_position: None,
             dirty: true,
             needs_resize: false,
             surface_width,
@@ -267,6 +269,14 @@ impl Panel {
             InputEvent::MousePress { .. } | InputEvent::MouseRelease { .. } => {}
             InputEvent::MouseMove { x, y } => {
                 let cursor = Point::new(*x, *y);
+                if let Some(layout) = &self.last_layout {
+                    let key = |p| {
+                        self.hover_bounds(layout, p)
+                            .map(|r| [r.x, r.y, r.width, r.height])
+                    };
+                    self.dirty |= key(self.cursor_position) != key(Some(cursor));
+                }
+                self.cursor_position = Some(cursor);
                 if self.layout.update_cursor(Some(cursor)) {
                     self.dirty = true;
                     self.needs_resize = true;
@@ -483,6 +493,7 @@ impl Panel {
     pub fn on_cursor_leave(&mut self) {
         self.auto_hide.on_cursor_leave();
         self.hovered_module = None;
+        self.dirty |= self.cursor_position.take().is_some() && self.edge == Edge::Top;
         // Reset dock magnification
         if self.layout.update_cursor(None) {
             self.dirty = true;
@@ -524,6 +535,38 @@ impl Panel {
         }
     }
 
+    fn hover_bounds(&self, layout: &LayoutResult, cursor: Option<Point>) -> Option<Rect> {
+        let cursor = cursor?;
+        if self.edge != Edge::Top || !matches!(self.layout, LayoutEngine::Horizontal(_)) {
+            return None;
+        }
+        let mut center: Option<Rect> = None;
+        for (id, r) in &layout.module_bounds {
+            if r.width <= 0. || r.height <= 0. {
+                continue;
+            }
+            if self.groups.center.contains(id) {
+                center = Some(match center {
+                    None => *r,
+                    Some(c) => {
+                        let x = c.x.min(r.x);
+                        let y = c.y.min(r.y);
+                        Rect::new(
+                            x,
+                            y,
+                            (c.x + c.width).max(r.x + r.width) - x,
+                            (c.y + c.height).max(r.y + r.height) - y,
+                        )
+                    }
+                });
+            } else if r.contains(cursor) {
+                return Some(*r);
+            }
+        }
+        // Include the gaps between central widgets without making them clickable.
+        center.filter(|r| r.contains(cursor))
+    }
+
     /// Run layout and render if dirty. Returns true if a frame was produced.
     pub fn frame(&mut self, display: &DisplayGeometry) -> bool {
         if self.layer_surface.is_some() && !self.surface_configured {
@@ -556,6 +599,8 @@ impl Panel {
             self.needs_resize = true;
         }
 
+        let hover = self.hover_bounds(&layout, self.cursor_position);
+
         // Render
         crate::popup::with_scale(self.buffer_scale as f32, || {
             crate::render::render_panel(
@@ -564,6 +609,7 @@ impl Panel {
                 &self.modules,
                 &self.style,
                 &self.theme_ctx,
+                hover,
             );
         });
 
@@ -1258,6 +1304,46 @@ mod tests {
         });
         assert!(keys_a.lock().unwrap().is_empty());
         assert_eq!(*keys_b.lock().unwrap(), vec![7]);
+    }
+
+    #[test]
+    fn top_bar_hover_groups_the_center_and_clears_on_leave_at_both_scales() {
+        let mut panel = test_panel();
+        panel.groups.center = vec!["b".into(), "c".into()];
+        panel.groups.end.clear();
+        panel.style.module_gap = 7.;
+        let display = DisplayGeometry {
+            bounds: Rect::new(0., 0., 1920., 1080.),
+            usable_region: None,
+            edge_path: None,
+        };
+        for scale in [1, 2] {
+            panel.set_buffer_scale(scale);
+            panel.frame(&display);
+            let before = panel.canvas.data().to_vec();
+            let bounds = &panel.last_layout.as_ref().unwrap().module_bounds;
+            let (left, b, c) = (bounds[0].1, bounds[1].1, bounds[2].1);
+            let motion = |p: &mut Panel, at: Point| {
+                p.handle_input(InputEvent::MouseMove { x: at.x, y: at.y });
+            };
+            motion(&mut panel, b.center());
+            assert!(panel.frame(&display));
+            let center = panel.canvas.data().to_vec();
+            assert_ne!(center, before);
+            motion(
+                &mut panel,
+                Point::new((b.x + b.width + c.x) / 2., b.center().y),
+            );
+            assert!(!panel.frame(&display), "gap stays inside center highlight");
+            motion(&mut panel, c.center());
+            assert!(!panel.frame(&display), "same group does not redraw");
+            motion(&mut panel, left.center());
+            assert!(panel.frame(&display));
+            assert_ne!(panel.canvas.data(), center);
+            panel.on_cursor_leave();
+            assert!(panel.frame(&display));
+            assert_eq!(panel.canvas.data(), before);
+        }
     }
 
     #[test]

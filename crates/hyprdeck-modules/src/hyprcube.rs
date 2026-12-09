@@ -39,7 +39,6 @@ impl Default for HyprcubeConfig {
 pub struct HyprcubeModule {
     config: HyprcubeConfig,
     icon: Option<image::RgbaImage>,
-    hovered: bool,
     pressed: bool,
 }
 
@@ -49,7 +48,6 @@ impl HyprcubeModule {
         Self {
             config,
             icon,
-            hovered: false,
             pressed: false,
         }
     }
@@ -77,14 +75,6 @@ impl PanelModule for HyprcubeModule {
                 theme.border_radius,
                 0.5,
             );
-        } else if self.hovered {
-            render_utils::fill_rounded_rect_alpha(
-                canvas,
-                bounds,
-                theme.colors.foreground,
-                theme.border_radius,
-                0.12,
-            );
         }
 
         let icon_bounds = render_utils::icon_content_rect(bounds, theme.icon_padding);
@@ -97,10 +87,6 @@ impl PanelModule for HyprcubeModule {
 
     fn handle_event(&mut self, event: &InputEvent, _bounds: Rect) -> EventResult {
         match event {
-            InputEvent::MouseMove { .. } => {
-                self.hovered = true;
-                EventResult::Handled
-            }
             InputEvent::MousePress {
                 button: MouseButton::Left,
                 ..

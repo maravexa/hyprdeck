@@ -60,8 +60,6 @@ pub struct MenuModule {
     config: MenuConfig,
     /// Loaded icon image, if the icon name resolved successfully.
     icon_image: Option<image::RgbaImage>,
-    /// Whether the pointer is currently hovering over this button.
-    hovered: bool,
     /// Whether the button is in a pressed-down visual state.
     pressed: bool,
 }
@@ -84,7 +82,6 @@ impl MenuModule {
         MenuModule {
             config,
             icon_image,
-            hovered: false,
             pressed: false,
         }
     }
@@ -118,11 +115,11 @@ impl PanelModule for MenuModule {
     }
 
     fn update(&mut self, _ctx: &UpdateContext<'_>) -> bool {
-        false // Stateless apart from hover/pressed state.
+        false // Stateless apart from pressed state.
     }
 
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
-        // Draw background highlight when hovered or pressed.
+        // Draw background highlight when pressed.
         if self.pressed {
             render_utils::fill_rounded_rect_alpha(
                 canvas,
@@ -131,14 +128,15 @@ impl PanelModule for MenuModule {
                 theme.border_radius,
                 0.5,
             );
-        } else if self.hovered {
-            render_utils::fill_rounded_rect_alpha(
+        }
+
+        if !self.shows_icon() && self.config.label == ">>" {
+            render_utils::draw_launcher_chevrons(
                 canvas,
-                bounds,
+                render_utils::top_bar_glyph(bounds, theme),
                 theme.colors.foreground,
-                theme.border_radius,
-                0.12,
             );
+            return;
         }
 
         let mut x = bounds.x + theme.padding.left;
@@ -177,13 +175,6 @@ impl PanelModule for MenuModule {
 
     fn handle_event(&mut self, event: &InputEvent, _bounds: Rect) -> EventResult {
         match event {
-            InputEvent::MouseMove { .. } => {
-                if !self.hovered {
-                    self.hovered = true;
-                    return EventResult::Handled;
-                }
-                EventResult::Handled
-            }
             InputEvent::MousePress {
                 button: MouseButton::Left,
                 ..
@@ -293,15 +284,6 @@ mod tests {
         assert!(
             matches!(result, EventResult::Action(Action::Exec { command, .. }) if command == "rofi")
         );
-    }
-
-    #[test]
-    fn hover_state_toggles() {
-        let mut m = default_module();
-        let bounds = Rect::new(0.0, 0.0, 48.0, 32.0);
-        assert!(!m.hovered);
-        m.handle_event(&InputEvent::MouseMove { x: 5.0, y: 5.0 }, bounds);
-        assert!(m.hovered);
     }
 
     #[test]

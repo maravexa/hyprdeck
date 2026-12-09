@@ -836,12 +836,29 @@ pub fn render_panel(
     modules: &[Box<dyn PanelModule>],
     style: &ResolvedStyle,
     theme_ctx: &ThemeContext,
+    hover: Option<Rect>,
 ) {
     // Clear to transparent
     canvas.clear();
 
     // Draw panel background
     canvas.draw_panel_background(layout.background_bounds, style);
+
+    // Draw a single background per hovered target, before any module content.
+    if let Some(r) = hover {
+        canvas.fill_rect(r, [0, 0, 0, 65]);
+        let [red, green, blue, alpha] = style.colors.accent;
+        let edge = [red, green, blue, alpha];
+        let t = 1.0_f32.min(r.height / 2.).min(r.width / 2.);
+        for stroke in [
+            Rect::new(r.x, r.y, r.width, t),
+            Rect::new(r.x, r.y + r.height - t, r.width, t),
+            Rect::new(r.x, r.y + t, t, r.height - 2. * t),
+            Rect::new(r.x + r.width - t, r.y + t, t, r.height - 2. * t),
+        ] {
+            canvas.fill_rect(stroke, edge);
+        }
+    }
 
     // Render each module into its assigned bounds
     for (module_id, bounds) in &layout.module_bounds {

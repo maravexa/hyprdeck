@@ -1290,7 +1290,12 @@ impl PointerHandler for AppState {
                     {
                         self.popup_close.cancel(&output_name, panel_idx);
                         let output = self.app.outputs.get_mut(&output_name).unwrap();
-                        output.panels[panel_idx].on_cursor_enter();
+                        let panel = &mut output.panels[panel_idx];
+                        panel.on_cursor_enter();
+                        let _ = panel.handle_input(InputEvent::MouseMove {
+                            x: event.position.0 as f32,
+                            y: event.position.1 as f32,
+                        });
                     } else if let Some((output_name, panel_idx)) =
                         self.find_popup_owner(&event.surface)
                     {

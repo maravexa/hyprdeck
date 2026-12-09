@@ -389,6 +389,44 @@ pub fn icon_content_rect(slot: Rect, padding: f32) -> Rect {
     Rect::new(x, y, available, available)
 }
 
+/// Match the painted size of the top-left HyprCube grid (three quarters of its padded box).
+pub(crate) fn top_bar_glyph(slot: Rect, theme: &ThemeContext) -> Rect {
+    let content = icon_content_rect(slot, theme.icon_padding);
+    let side = (content.width * 0.75).round().clamp(1., content.width);
+    let center = content.center();
+    Rect::new(
+        (center.x - side / 2.).round(),
+        (center.y - side / 2.).round(),
+        side,
+        side,
+    )
+}
+
+pub(crate) fn draw_launcher_chevrons(canvas: &mut Pixmap, glyph: Rect, color: Color) {
+    let mut path = PathBuilder::new();
+    for offset in [0., 0.53] {
+        let xy = |x: f32, y: f32| {
+            (
+                glyph.x + (x + offset) * glyph.width,
+                glyph.y + y * glyph.height,
+            )
+        };
+        let (x, y) = xy(0., 0.);
+        path.move_to(x, y);
+        for (px, py) in [(0.47, 0.50), (0., 1.), (0., 0.77), (0.26, 0.50), (0., 0.23)] {
+            let (x, y) = xy(px, py);
+            path.line_to(x, y);
+        }
+        path.close();
+    }
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+    paint.anti_alias = true;
+    if let Some(path) = path.finish() {
+        canvas.fill_path(&path, &paint, FillRule::Winding, raster_transform(), None);
+    }
+}
+
 /// Draw a font-independent application-menu grid centered in `bounds`.
 ///
 /// This is used as a dependable fallback when the configured freedesktop icon
@@ -934,6 +972,16 @@ mod tests {
         let r = icon_content_rect(slot, 8.0);
         assert_eq!(r.width, 1.0);
         assert_eq!(r.height, 1.0);
+    }
+
+    #[test]
+    fn double_chevrons_have_two_bold_square_ends_and_a_center_gap() {
+        let mut canvas = Pixmap::new(24, 24).unwrap();
+        draw_launcher_chevrons(&mut canvas, Rect::new(3., 3., 18., 18.), [255; 4]);
+        let alpha = |x, y| canvas.pixel(x, y).unwrap().alpha();
+        assert!((4..7).all(|y| alpha(3, y) > 192 && alpha(13, y) > 192));
+        assert!(alpha(11, 12) < 64);
+        assert!(alpha(9, 12) > 192 && alpha(19, 12) > 192);
     }
 
     #[test]

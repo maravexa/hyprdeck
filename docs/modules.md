@@ -121,3 +121,5 @@ coverage and postal granularity vary. An explicit country code such as
 The optional Great Britain file includes Royal Mail data, copyright and
 database right 2022. The generated index is modified from these sources and
 is not committed to this repository.
+
+On a horizontal top bar, the center cluster shares one hover outline. Start and end widgets each get their own outline, with a darker fill behind the hovered cell or cluster.

@@ -27,10 +27,10 @@ const ROW: f32 = 50.;
 const GAP: f32 = 8.;
 const MARGIN: f32 = 12.;
 
-/// Share the Moon and HyprCube's standard icon box on the top bar.
+/// Match the optical footprint of the top-left HyprCube grid.
 pub(crate) fn status_glyph(bounds: Rect, theme: &ThemeContext) -> (Rect, f32) {
-    let content = draw::icon_content_rect(bounds, theme.icon_padding);
-    (content, (content.width * 0.19).floor().max(1.))
+    let content = draw::top_bar_glyph(bounds, theme);
+    (content, (content.width * 0.22).floor().max(1.))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, Deserialize)]
@@ -186,14 +186,13 @@ impl PanelModule for QuickControls {
         let (glyph, stroke) = status_glyph(bounds, theme);
         for y in [
             glyph.y,
-            glyph.center().y - stroke / 2.,
+            (glyph.center().y - stroke / 2.).round(),
             glyph.y + glyph.height - stroke,
         ] {
-            draw::fill_rounded_rect(
+            draw::fill_rect(
                 canvas,
                 Rect::new(glyph.x, y, glyph.width, stroke),
                 theme.colors.foreground,
-                stroke / 2.,
             );
         }
     }

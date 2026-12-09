@@ -116,18 +116,16 @@ impl PanelModule for NotificationWidget {
     }
     fn render(&self, canvas: &mut Pixmap, theme: &ThemeContext, bounds: Rect) {
         let (glyph, stroke) = status_glyph(bounds, theme);
-        let x = glyph.center().x - stroke / 2.;
+        let x = (glyph.center().x - stroke / 2.).round();
         let ink = self.ink();
-        draw::fill_rounded_rect(
+        draw::fill_rect(
             canvas,
-            Rect::new(x, glyph.y, stroke, glyph.height * 0.67),
+            Rect::new(x, glyph.y, stroke, (glyph.height * 0.66).floor().max(1.)),
             ink,
-            stroke / 2.,
         );
-        draw::fill_circle(
+        draw::fill_rect(
             canvas,
-            Point::new(glyph.center().x, glyph.y + glyph.height - stroke / 2.),
-            stroke / 2.,
+            Rect::new(x, glyph.y + glyph.height - stroke, stroke, stroke),
             ink,
         );
     }
@@ -692,6 +690,26 @@ mod tests {
         );
         assert_eq!(menu_rows.windows(2).filter(|p| p[1] > p[0] + 1).count(), 2);
         let dot_y = (glyph.y + glyph.height - stroke / 2.).floor() as u32;
+        let outer = glyph.y as u32;
+        let mark_left = (glyph.center().x - stroke / 2.).round() as u32;
+        assert_eq!(
+            color_at(&hamburger, glyph.x as u32, outer),
+            theme.colors.foreground
+        );
+        assert_eq!(color_at(&empty, mark_left, outer), [255; 4]);
+        assert_eq!(
+            color_at(&empty, mark_left, (glyph.y + glyph.height - 1.) as u32),
+            [255; 4]
+        );
+        let mut cube = Pixmap::new(30, 30).unwrap();
+        draw::draw_menu_icon(
+            &mut cube,
+            draw::icon_content_rect(Rect::new(0., 0., 30., 30.), theme.icon_padding),
+            [255; 4],
+        );
+        let cube_rows = ink_rows(&cube);
+        assert_eq!(mark_rows.first(), cube_rows.first());
+        assert_eq!(mark_rows.last(), cube_rows.last());
         assert_eq!(color_at(&empty, 15, 10), [255; 4]);
         assert_eq!(color_at(&empty, 15, dot_y), [255; 4]);
         assert_eq!(color_at(&empty, 20, 15), [0; 4]);
